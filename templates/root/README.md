@@ -77,8 +77,8 @@ fires the Cron Trigger by hand.
 | `pnpm test` | Run the tests (`src/**/*.test.ts`) with Vitest inside the Workers runtime |
 | `pnpm build:ts` | Regenerate the Worker types and the OpenAPI document, then type-check |
 | `pnpm build` | `build:ts`, then bundle the Worker with a Wrangler dry run (no deploy) |
-| `pnpm run deploy` | Deploy to Cloudflare, migrate the production schema and, when `ACCESS_ENABLED` is on, set up Cloudflare Access (`run` is needed: `pnpm deploy` is a different, built-in pnpm command) |
-| `pnpm run access:setup` | Create or update the Cloudflare Access login for `/api/*` (the deploy runs this for you) |
+| `pnpm run deploy` | Deploy to Cloudflare and migrate the production schema (`run` is needed: `pnpm deploy` is a different, built-in pnpm command) |
+| `pnpm run access:setup --host <domain>` | Create or update the Cloudflare Access login for `/api/*`, then print the Worker variables that switch it on |
 | `pnpm run access:users add\|remove\|list` | Manage who may sign in; add `--log` to save a timestamped copy of the list to `.access/users.log` |
 | `pnpm run:checks` | Run the slice commit-scope checks against the uncommitted changes |
 
@@ -94,9 +94,8 @@ fires the Cron Trigger by hand.
 | `src/common/systemApi.ts` | `POST /_system/migrations`, `POST /_system/processors`, `/swagger.json`, `/api-docs` |
 | `scripts/openapi.ts` | Builds the OpenAPI document from the `@openapi` blocks in `src/slices/**/routes.ts` |
 | `src/common/access.ts` | Cloudflare Access check for `/api/*`, `GET /api/me`, `GET /api/login`, and the sign-in line on `/api-docs` |
-| `scripts/deploy.ts` | Deploys, rotates `MIGRATION_TOKEN`, migrates the schema, and runs `scripts/access.ts setup` when Access is on |
-| `scripts/access.ts` | Sets up Cloudflare Access (email code login) and manages the list of people allowed to sign in |
-| `scripts/wrangler-config.ts` | Reads `wrangler.jsonc` for the deploy and Access scripts |
+| `scripts/deploy.ts` | Deploys, rotates `MIGRATION_TOKEN` and migrates the schema |
+| `scripts/access.ts` | Sets up Cloudflare Access (email code login) and manages who may sign in, through the Cloudflare API only |
 
 The event store owns the whole schema: its event tables, its migration ledger and every read model collection. There
 are no SQL migration files. Inline projections update the read models in the same D1 transaction that appends the
@@ -114,8 +113,8 @@ pnpm run deploy
 
 `wrangler deploy` creates the D1 database on the first deploy (the `DB` binding in `wrangler.jsonc` has no
 `database_id`) and reuses it afterwards. The script then stores a fresh random `MIGRATION_TOKEN` with
-`wrangler secret put` and calls `POST /_system/migrations` to create or update the schema, through the
-`workers.dev` URL when there is one. Production never changes the schema from an ordinary request.
+`wrangler secret put` and calls `POST /_system/migrations` to create or update the schema. Production never changes
+the schema from an ordinary request.
 
 By default the deployed API has no authentication: anyone with the URL can call it. Use a development account and
 synthetic data only, or turn on the email code login below before exposing real data.
@@ -132,31 +131,49 @@ so the `workers.dev` URL cannot be used to get around it (there, `/api/*` always
 1. **Zero Trust, once per account.** Open Zero Trust in the Cloudflare dashboard and choose a team name; the free
    plan is enough. Your team domain is then `<team>.cloudflareaccess.com`. Optionally brand the login page under
    *Settings → Custom pages*.
-2. **A custom domain.** Access protects a hostname, so `wrangler.jsonc` needs exactly one route like
-   `{ "pattern": "api.example.com", "custom_domain": true }`. The Worker accepts tokens from a single Access
-   application, so keep one custom domain while Access is on. Keep `"workers_dev": true`: the deploy migrates
-   through it.
+2. **A custom domain.** Access protects a hostname, so the API must be served on one, through a custom-domain
+   route in your Worker config. The Worker accepts tokens from a single Access application, so use one custom
+   domain for the API.
 3. **An API token for Access**, created under *My Profile → API Tokens* with these **Account** permissions:
    *Access: Apps and Policies* (Edit), *Access: Organizations, Identity Providers, and Groups* (Edit) and
-   *Zero Trust* (Edit). Pass it as `CLOUDFLARE_ACCESS_API_TOKEN`, not `CLOUDFLARE_API_TOKEN`, so Wrangler keeps
-   using your `wrangler login`. Set `"account_id"` in `wrangler.jsonc` or export `CLOUDFLARE_ACCOUNT_ID`.
-4. **Switch it on** with `"ACCESS_ENABLED": "true"` in `wrangler.jsonc` `vars`, then deploy:
+   *Zero Trust* (Edit). Keep it in `CLOUDFLARE_ACCESS_API_TOKEN`, not `CLOUDFLARE_API_TOKEN`: your deploy CLI would
+   pick that up instead of its own login.
+4. **Create the Access pieces:**
 
    ```bash
    export CLOUDFLARE_ACCESS_API_TOKEN=<token>
-   pnpm run deploy
+   export CLOUDFLARE_ACCOUNT_ID=<account id>
+   pnpm run access:setup --host api.example.com
    ```
 
-   After the Worker is deployed, `scripts/access.ts setup` creates or updates:
+   `scripts/access.ts` only talks to the Cloudflare API; it reads no Wrangler or `cf` config and changes no Worker.
+   It creates or updates:
    - the One-time PIN login method;
-   - a Zero Trust email list `<name> users`;
+   - a Zero Trust email list `<name> users` (named after `package.json` `name`; override with `--name`);
    - an Access policy that allows that list;
    - an Access application on `<custom domain>/api`.
 
-   It then stores `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN` as Worker secrets. Running it again changes nothing that is
-   already in step. If the Access token is missing, the deploy stops before it changes anything.
+   Running it again changes nothing that is already in step. At the end it prints the values for step 5.
 
-5. **Allow people to sign in:**
+5. **Switch it on in the Worker.** Add the three variables that `access:setup` printed to your Worker config, then
+   deploy as usual. None of them is secret: the AUD is inside every Access token, and the team domain is in the
+   login URL.
+
+   | Variable | Value |
+   |---|---|
+   | `ACCESS_ENABLED` | `"true"` |
+   | `ACCESS_TEAM_DOMAIN` | `"<team>.cloudflareaccess.com"` |
+   | `ACCESS_AUD` | the Access application's AUD tag |
+
+   - **Wrangler:** `wrangler.jsonc` already has the three keys in `"vars"` (off and empty); fill them in, then
+     `pnpm run deploy`.
+   - **`cf`:** put them under `worker.env` in `cloudflare.config.ts` (`cf migrate` carries the `vars` from
+     `wrangler.jsonc` over), then deploy with `cf deploy`.
+
+   If `ACCESS_ENABLED` is `"true"` but the other two are empty, every `/api/*` request gets `503` rather than
+   going unchecked.
+
+6. **Allow people to sign in:**
 
    ```bash
    pnpm run access:users add you@example.com grandma@example.com --log

@@ -3,9 +3,10 @@ import { env } from 'cloudflare:workers';
 import type { Context, MiddlewareHandler } from 'hono';
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
 
-// Cloudflare Access (email code login) for everything under /api/. Opt-in: ACCESS_ENABLED in wrangler.jsonc
-// `vars`; `scripts/access.ts setup` (run by `pnpm run deploy`) creates the Access application and stores
-// ACCESS_AUD and ACCESS_TEAM_DOMAIN as Worker secrets. See README "Restrict the API with Cloudflare Access".
+// Cloudflare Access (email code login) for everything under /api/. Opt-in through three Worker variables:
+// ACCESS_ENABLED, ACCESS_TEAM_DOMAIN and ACCESS_AUD, which `pnpm run access:setup --host <domain>` prints after it
+// creates the Access application. Only env is read here, so it works whichever CLI deploys the Worker.
+// See README "Restrict the API with Cloudflare Access".
 //
 // Access itself only guards the hostnames it is configured for (the custom domain). The Worker checks the
 // signed Cf-Access-Jwt-Assertion header too, so the workers.dev URL cannot be used to get around it.
@@ -65,7 +66,7 @@ export const createAccessGuard = (config: AccessConfig): MiddlewareHandler => as
   if (!config.enabled || !isApiPath(context.req.path) || context.req.method === 'OPTIONS') return next();
 
   if (!config.teamDomain || !config.aud) {
-    // Fail closed: Access is switched on but `scripts/access.ts setup` has not stored its settings yet.
+    // Fail closed: Access is switched on, but the team domain and AUD from `access:setup` are not configured.
     return context.json({ error: 'Cloudflare Access is enabled but ACCESS_TEAM_DOMAIN / ACCESS_AUD are not set' }, 503);
   }
 

@@ -1,25 +1,30 @@
 // Cloudflare Access (email code login) for this Worker's /api/* endpoints.
 //
-//   node scripts/access.ts setup                        create or update everything; run by `pnpm run deploy`
+//   node scripts/access.ts setup --host <custom domain>     create or update the Access pieces; prints the
+//                                                            three Worker variables to add to your config
 //   node scripts/access.ts users add <email...> [--log]
 //   node scripts/access.ts users remove <email...> [--log]
 //   node scripts/access.ts users list [--log]
 //
-// `--log` appends the action and the full list of allowed emails, with a timestamp, to .access/users.log
-// (gitignored: it holds email addresses).
+// Talks to the Cloudflare API only: it reads no Wrangler or cf config and changes no Worker, so it works the
+// same whichever CLI deploys the project. Turning Access on in the Worker is a manual step (see README).
 //
-// Needs CLOUDFLARE_ACCESS_API_TOKEN: an API token with these Account permissions: Access: Apps and Policies
-// (Edit); Access: Organizations, Identity Providers, and Groups (Edit); Zero Trust (Edit). It is deliberately
-// not CLOUDFLARE_API_TOKEN, which would make Wrangler stop using your `wrangler login` session.
-// The account comes from CLOUDFLARE_ACCOUNT_ID or "account_id" in wrangler.jsonc.
+// `--log` appends the action and the full list of allowed emails, with a timestamp, to .access/users.log
+// (gitignored: it holds email addresses). `--host` (or ACCESS_HOST) is the custom domain the API is served on;
+// `users` uses it only to print the sign-in link. `--name` overrides the project name from package.json, which
+// names the email list and the Access policy.
+//
+// Needs CLOUDFLARE_ACCESS_API_TOKEN, an API token with these Account permissions: Access: Apps and Policies
+// (Edit); Access: Organizations, Identity Providers, and Groups (Edit); Zero Trust (Edit). It is kept apart from
+// CLOUDFLARE_API_TOKEN, which your deploy CLI would otherwise pick up instead of its own login. The account
+// comes from CLOUDFLARE_ACCOUNT_ID.
 
-import { execSync } from 'node:child_process';
-import { appendFileSync, mkdirSync } from 'node:fs';
-import { customDomainHosts, readWranglerConfig, type WranglerConfig } from './wrangler-config.ts';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 
 const API_BASE = (process.env.CLOUDFLARE_API_BASE_URL ?? 'https://api.cloudflare.com/client/v4').replace(/\/+$/, '');
 const LOG_FILE = '.access/users.log';
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const HOST = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
 type CloudflareEnvelope<T> = { success?: boolean; result?: T; errors?: Array<{ code: number; message: string }> };
 type IdentityProvider = { id: string; name: string; type: string };
@@ -40,7 +45,36 @@ const fail = (message: string): never => {
   throw new Error(message);
 };
 
-const settings = (config: WranglerConfig) => {
+// `--flag value` options; everything else stays positional.
+const parseArgs = (argv: string[]) => {
+  const options: Record<string, string> = {};
+  const flags = new Set<string>();
+  const positional: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--log') flags.add('log');
+    else if (arg === '--host' || arg === '--name') options[arg.slice(2)] = argv[++i] ?? fail(`${arg} needs a value.`);
+    else if (arg.startsWith('--')) fail(`Unknown option ${arg}.`);
+    else positional.push(arg);
+  }
+  return { options, flags, positional };
+};
+
+const projectName = () => {
+  try {
+    return (JSON.parse(readFileSync('package.json', 'utf8')) as { name?: string }).name;
+  } catch {
+    return undefined;
+  }
+};
+
+const normalizeHost = (value: string | undefined) => {
+  if (!value) return undefined;
+  const host = value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  return HOST.test(host) ? host : fail(`Not a hostname: ${value} (expected something like api.example.com).`);
+};
+
+const settings = (options: Record<string, string>) => {
   const token =
     process.env.CLOUDFLARE_ACCESS_API_TOKEN ||
     fail(
@@ -50,10 +84,11 @@ const settings = (config: WranglerConfig) => {
     );
   const accountId =
     process.env.CLOUDFLARE_ACCOUNT_ID ||
-    config.account_id ||
-    fail('No Cloudflare account: set "account_id" in wrangler.jsonc or export CLOUDFLARE_ACCOUNT_ID.');
-  const name = config.name || fail('wrangler.jsonc has no "name".');
-  return { token, accountId, name, usersName: `${name} users`, appName: `${name} API` };
+    fail('CLOUDFLARE_ACCOUNT_ID is not set (find it in the Cloudflare dashboard, on any zone\'s overview page).');
+  const name =
+    options.name || projectName() || fail('No project name: set "name" in package.json or pass --name <name>.');
+  const host = normalizeHost(options.host || process.env.ACCESS_HOST);
+  return { token, accountId, name, host, usersName: `${name} users`, appName: `${name} API` };
 };
 
 type Settings = ReturnType<typeof settings>;
@@ -156,26 +191,8 @@ const ensureApp = async (s: Settings, host: string, idpId: string, policyId: str
   return api<AccessApp>(s, 'PUT', `/access/apps/${existing.id}`, body);
 };
 
-const putSecret = (name: string, value: string) => {
-  execSync(`wrangler secret put ${name}`, { input: value, stdio: ['pipe', 'inherit', 'inherit'] });
-};
-
-const setup = async (config: WranglerConfig) => {
-  const s = settings(config);
-  const hosts = customDomainHosts(config);
-  if (!hosts.length) {
-    fail(
-      'Cloudflare Access needs a custom domain: add a "routes" entry with "custom_domain": true to wrangler.jsonc. ' +
-        'Without one, every /api/* request would be refused.',
-    );
-  }
-  if (hosts.length > 1) {
-    fail(
-      `wrangler.jsonc has ${hosts.length} custom domains (${hosts.join(', ')}). The Worker accepts one Access ` +
-        'application (ACCESS_AUD), so keep a single custom domain while Access is on.',
-    );
-  }
-  const [host] = hosts;
+const setup = async (s: Settings) => {
+  const host = s.host ?? fail('Name the custom domain the API is served on: --host api.example.com');
 
   console.log(`🔐 Cloudflare Access for https://${host}/api/*`);
   const team = await teamDomain(s);
@@ -184,12 +201,20 @@ const setup = async (config: WranglerConfig) => {
   const policyId = await ensurePolicy(s, listId);
   const app = await ensureApp(s, host, idpId, policyId);
 
-  putSecret('ACCESS_TEAM_DOMAIN', team);
-  putSecret('ACCESS_AUD', app.aud);
+  const vars = { ACCESS_ENABLED: 'true', ACCESS_TEAM_DOMAIN: team, ACCESS_AUD: app.aud };
+  const lines = Object.entries(vars).map(([key, value]) => `  ${key}: ${JSON.stringify(value)}`);
+  console.log(`
+✅ Cloudflare Access is ready for https://${host}/api/* (team ${team}).
 
-  console.log(`✅ Access is on: https://${host}/api/* needs an email code (team ${team}); /api-docs stays public.`);
-  console.log(`   Allow someone:  pnpm run access:users add someone@example.com`);
-  console.log(`   Sign in at:     https://${host}/api/login`);
+To switch it on, add these three Worker variables to your config and deploy:
+
+${lines.join('\n')}
+
+   Wrangler: in wrangler.jsonc "vars"      cf: in cloudflare.config.ts, under worker.env
+   None of them is secret: the AUD is inside every Access token and the team domain is in the login URL.
+
+Then allow people to sign in:  pnpm run access:users add someone@example.com
+Sign-in link to send them:     https://${host}/api/login`);
 };
 
 const listEmails = async (s: Settings, listId: string): Promise<string[]> => {
@@ -210,9 +235,7 @@ const writeLog = (s: Settings, action: string, emails: string[]) => {
   console.log(`📝 Logged to ${LOG_FILE}`);
 };
 
-const users = async (config: WranglerConfig, args: string[]) => {
-  const log = args.includes('--log');
-  const [action, ...rest] = args.filter((arg) => arg !== '--log');
+const users = async (s: Settings, [action, ...rest]: string[], log: boolean) => {
   const emails = rest.map((email) => email.trim().toLowerCase());
   if (action !== 'list' && action !== 'add' && action !== 'remove') {
     fail('Usage: pnpm run access:users add|remove <email...> [--log]   or   pnpm run access:users list [--log]');
@@ -223,7 +246,6 @@ const users = async (config: WranglerConfig, args: string[]) => {
     if (invalid.length) fail(`Not an email address: ${invalid.join(', ')}`);
   }
 
-  const s = settings(config);
   const listId =
     action === 'add'
       ? await ensureUserList(s)
@@ -240,19 +262,18 @@ const users = async (config: WranglerConfig, args: string[]) => {
   const now = await listEmails(s, listId);
   console.log(`${s.usersName} (${now.length}):`);
   for (const email of now) console.log(`  ${email}`);
-  if (action === 'add') {
-    const [host] = customDomainHosts(config);
-    if (host) console.log(`Send them the sign-in link: https://${host}/api/login (the email code arrives when they use it).`);
+  if (action === 'add' && s.host) {
+    console.log(`Send them the sign-in link: https://${s.host}/api/login (the email code arrives when they use it).`);
   }
   if (log) writeLog(s, action === 'list' ? 'list' : `${action} ${emails.join(', ')}`, now);
 };
 
 const main = async () => {
-  const [command, ...args] = process.argv.slice(2);
-  const config = readWranglerConfig();
-  if (command === 'setup') return setup(config);
-  if (command === 'users') return users(config, args);
-  fail('Usage: node scripts/access.ts setup | users add|remove|list [email...] [--log]');
+  const [command, ...argv] = process.argv.slice(2);
+  const { options, flags, positional } = parseArgs(argv);
+  if (command === 'setup') return setup(settings(options));
+  if (command === 'users') return users(settings(options), positional, flags.has('log'));
+  fail('Usage: node scripts/access.ts setup --host <domain> | users add|remove|list [email...] [--log]');
 };
 
 main().catch((error: unknown) => {

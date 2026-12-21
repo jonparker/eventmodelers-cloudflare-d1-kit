@@ -39,7 +39,7 @@ building: the build skill owns that file, and its `@openapi` block has to stay i
 fields (the `openapi-annotation` check blocks the commit otherwise).
 
 Sign-in is not a slice's job. Every slice route lives under `/api/*`, and when the project turns Cloudflare Access on
-(`ACCESS_ENABLED` in `wrangler.jsonc`), `src/common/access.ts` refuses unsigned requests before any slice runs. Never
+(the `ACCESS_ENABLED` Worker variable), `src/common/access.ts` refuses unsigned requests before any slice runs. Never
 add auth checks, auth headers or `security`/`401` entries to a slice's `routes.ts`. When a slice needs to know who is
 calling, read it with `getAccessUser(context)` from `src/common/access.ts`: it is `undefined` while Access is off.
 

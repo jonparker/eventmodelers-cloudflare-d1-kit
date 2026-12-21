@@ -17,10 +17,11 @@
 	},
 	"vars": {
 		"ENVIRONMENT": "production",
-		// "true" puts every /api/* endpoint behind Cloudflare Access (email code login); /api-docs stays public.
-		// Needs a "routes" entry with "custom_domain": true, keeps "workers_dev": true (deploy migrates through
-		// it), and CLOUDFLARE_ACCESS_API_TOKEN set when you deploy. See README "Restrict the API with
-		// Cloudflare Access".
-		"ACCESS_ENABLED": "false"
+		// Cloudflare Access (email code login) for every /api/* endpoint; /api-docs stays public. Off until
+		// ACCESS_ENABLED is "true". `pnpm run access:setup --host <custom domain>` prints the other two values.
+		// None of them is secret. See README "Restrict the API with Cloudflare Access".
+		"ACCESS_ENABLED": "false",
+		"ACCESS_TEAM_DOMAIN": "",
+		"ACCESS_AUD": ""
 	}
 }
