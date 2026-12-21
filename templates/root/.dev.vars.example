@@ -1,3 +1,6 @@
 # Copy to .dev.vars for local development (`cp .dev.vars.example .dev.vars`).
 # Bearer token for POST /_system/migrations and POST /_system/processors.
 MIGRATION_TOKEN=local-migration-token
+# Overrides ENVIRONMENT=production from wrangler.jsonc for local dev only (never deployed), so the
+# schema is created on the first request however Wrangler is started, not only via `pnpm dev`.
+ENVIRONMENT=development
