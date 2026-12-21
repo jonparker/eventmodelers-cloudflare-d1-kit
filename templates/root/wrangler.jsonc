@@ -16,6 +16,12 @@
 		"crons": ["* * * * *"]
 	},
 	"vars": {
-		"ENVIRONMENT": "production"
+		"ENVIRONMENT": "production",
+		// Cloudflare Access (email code login) for every /api/* endpoint; /api-docs stays public. Off until
+		// ACCESS_ENABLED is "true"; the other two come from your Access application. None of them is secret.
+		// See README "Restrict the API with Cloudflare Access".
+		"ACCESS_ENABLED": "false",
+		"ACCESS_TEAM_DOMAIN": "",
+		"ACCESS_AUD": ""
 	}
 }

@@ -1,6 +1,7 @@
 import { NoContent, type WebApiSetup } from '@event-driven-io/emmett-honojs';
 import { env } from 'cloudflare:workers';
 import type { Context } from 'hono';
+import { accessDocsBanner } from './access';
 import { eventStore } from './eventStore';
 import openApiDocument from './openapi.json';
 import { runProcessors } from './processors';
@@ -42,6 +43,7 @@ export const systemApi = (): WebApiSetup => (router) => {
     <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css" />
   </head>
   <body>
+    ${accessDocsBanner()}
     <div id="swagger-ui"></div>
     <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
     <script>SwaggerUIBundle({ url: '/swagger.json', dom_id: '#swagger-ui' });</script>

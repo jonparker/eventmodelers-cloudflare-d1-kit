@@ -4,3 +4,5 @@ MIGRATION_TOKEN=local-migration-token
 # Overrides ENVIRONMENT=production from wrangler.jsonc for local dev only (never deployed), so the
 # schema is created on the first request however Wrangler is started, not only via `pnpm dev`.
 ENVIRONMENT=development
+# Local dev never sits behind Cloudflare Access, even when the deployed Worker has it on.
+ACCESS_ENABLED=false
