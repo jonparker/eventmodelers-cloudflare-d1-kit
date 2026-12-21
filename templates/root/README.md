@@ -78,8 +78,6 @@ fires the Cron Trigger by hand.
 | `pnpm build:ts` | Regenerate the Worker types and the OpenAPI document, then type-check |
 | `pnpm build` | `build:ts`, then bundle the Worker with a Wrangler dry run (no deploy) |
 | `pnpm run deploy` | Deploy to Cloudflare and migrate the production schema (`run` is needed: `pnpm deploy` is a different, built-in pnpm command) |
-| `pnpm run access:setup --host <domain>` | Create or update the Cloudflare Access login for `/api/*`, then print the Worker variables that switch it on |
-| `pnpm run access:users add\|remove\|list` | Manage who may sign in; add `--log` to save a timestamped copy of the list to `.access/users.log` |
 | `pnpm run:checks` | Run the slice commit-scope checks against the uncommitted changes |
 
 ## How it fits together
@@ -95,7 +93,6 @@ fires the Cron Trigger by hand.
 | `scripts/openapi.ts` | Builds the OpenAPI document from the `@openapi` blocks in `src/slices/**/routes.ts` |
 | `src/common/access.ts` | Cloudflare Access check for `/api/*`, `GET /api/me`, `GET /api/login`, and the sign-in line on `/api-docs` |
 | `scripts/deploy.ts` | Deploys, rotates `MIGRATION_TOKEN` and migrates the schema |
-| `scripts/access.ts` | Sets up Cloudflare Access (email code login) and manages who may sign in, through the Cloudflare API only |
 
 The event store owns the whole schema: its event tables, its migration ledger and every read model collection. There
 are no SQL migration files. Inline projections update the read models in the same D1 transaction that appends the
@@ -121,108 +118,102 @@ synthetic data only, or turn on the email code login below before exposing real 
 
 ## Restrict the API with Cloudflare Access (email code login)
 
-With `ACCESS_ENABLED` on, every `/api/*` endpoint needs a sign-in with a one-time code sent by email.
-`/api-docs` and `/swagger.json` stay public. [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/)
-handles the login on your custom domain, and the Worker also checks Access's signed token on every `/api/*` request,
-so the `workers.dev` URL cannot be used to get around it (there, `/api/*` always answers `401`).
+With Access on, every `/api/*` endpoint needs a sign-in with a one-time code sent by email, while `/api-docs` and
+`/swagger.json` stay public. [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/) handles the login
+on your custom domain. The Worker also checks Access's signed token on every `/api/*` request
+(`src/common/access.ts`), so the `workers.dev` URL cannot be used to get around it: there, `/api/*` always answers
+`401`.
 
-### Turn it on
+Setting it up takes three steps: create one Access application, then set three Worker variables. Wrangler has no
+Zero Trust commands, so Wrangler users do step 2 in the dashboard; the `cf` CLI can do it from the terminal.
 
-1. **Zero Trust, once per account.** Open Zero Trust in the Cloudflare dashboard and choose a team name; the free
-   plan is enough. Your team domain is then `<team>.cloudflareaccess.com`. Optionally brand the login page under
-   *Settings → Custom pages*.
-2. **A custom domain.** Access protects a hostname, so the API must be served on one, through a custom-domain
-   route in your Worker config. The Worker accepts tokens from a single Access application, so use one custom
-   domain for the API.
-3. **An API token for Access**, created under *My Profile → API Tokens* with these **Account** permissions:
-   *Access: Apps and Policies* (Edit), *Access: Organizations, Identity Providers, and Groups* (Edit) and
-   *Zero Trust* (Edit). Keep it in `CLOUDFLARE_ACCESS_API_TOKEN`, not `CLOUDFLARE_API_TOKEN`: your deploy CLI would
-   pick that up instead of its own login.
-4. **Create the Access pieces:**
+### 1. Once per account: Zero Trust and the email code login
 
-   ```bash
-   export CLOUDFLARE_ACCESS_API_TOKEN=<token>
-   export CLOUDFLARE_ACCOUNT_ID=<account id>
-   pnpm run access:setup --host api.example.com
-   ```
+- In the Cloudflare dashboard, open **Zero Trust** and choose a team name; the free plan is enough. Your team domain
+  is `<team>.cloudflareaccess.com`.
+- Add **One-time PIN** as a login method, under the identity provider (login method) settings.
 
-   `scripts/access.ts` only talks to the Cloudflare API; it reads no Wrangler or `cf` config and changes no Worker.
-   It creates or updates:
-   - the One-time PIN login method;
-   - a Zero Trust email list `<name> users` (named after `package.json` `name`; override with `--name`);
-   - an Access policy that allows that list;
-   - an Access application on `<custom domain>/api`.
+### 2. Create the Access application
 
-   Running it again changes nothing that is already in step. At the end it prints the values for step 5.
+Access protects a hostname, so the API must be served on a custom domain. The application covers
+`<custom domain>/api` only, so the docs and `/_system/*` stay outside it.
 
-5. **Switch it on in the Worker.** Add the three variables that `access:setup` printed to your Worker config, then
-   deploy as usual. None of them is secret: the AUD is inside every Access token, and the team domain is in the
-   login URL.
+**In the dashboard** (works with either CLI): *Zero Trust → Access → Applications → Add an application →
+Self-hosted*:
+- domain: your custom domain, with path `api`;
+- session duration: 24 hours;
+- login methods: One-time PIN only, with *Instant Auth* on, so people go straight to the email box;
+- policy: action *Allow*, include *Emails*, listing the people allowed to sign in.
 
-   | Variable | Value |
-   |---|---|
-   | `ACCESS_ENABLED` | `"true"` |
-   | `ACCESS_TEAM_DOMAIN` | `"<team>.cloudflareaccess.com"` |
-   | `ACCESS_AUD` | the Access application's AUD tag |
+**With the `cf` CLI** (add `--dry-run` first to check the request):
 
-   - **Wrangler:** `wrangler.jsonc` already has the three keys in `"vars"` (off and empty); fill them in, then
-     `pnpm run deploy`.
-   - **`cf`:** put them under `worker.env` in `cloudflare.config.ts` (`cf migrate` carries the `vars` from
-     `wrangler.jsonc` over), then deploy with `cf deploy`.
+```bash
+cf zero-trust access applications create --body '{
+  "name": "My API",
+  "type": "self_hosted",
+  "domain": "api.example.com/api",
+  "session_duration": "24h",
+  "policies": [
+    { "name": "Allowed people", "decision": "allow",
+      "include": [{ "email": { "email": "you@example.com" } }] }
+  ]
+}'
+```
 
-   If `ACCESS_ENABLED` is `"true"` but the other two are empty, every `/api/*` request gets `503` rather than
-   going unchecked.
+If the account has login methods other than One-time PIN, limit the application to One-time PIN in the dashboard.
 
-6. **Allow people to sign in:**
+Either way, note the application's **AUD tag**. It is on the application's page in the dashboard, and in the `aud`
+field of the `cf` output (`cf zero-trust access applications get <app-id>` shows it again).
 
-   ```bash
-   pnpm run access:users add you@example.com grandma@example.com --log
-   pnpm run access:users remove grandma@example.com --log
-   pnpm run access:users list --log
-   ```
+### 3. Switch it on in the Worker
 
-   A change takes effect straight away, with no redeploy. Cloudflare sends no invitation: send people the sign-in
-   link `https://<custom domain>/api/login`, and the code arrives when they use it. `--log` appends a timestamped
-   copy of the whole list to `.access/users.log`, for reference. It is gitignored because it holds email addresses.
+Set these three Worker variables and deploy. None of them is secret: the AUD is inside every Access token, and the
+team domain is in the login URL.
 
-Local development and tests never sit behind Access: `.dev.vars` and `vitest.config.ts` set `ACCESS_ENABLED=false`.
+| Variable | Value |
+|---|---|
+| `ACCESS_ENABLED` | `"true"` |
+| `ACCESS_TEAM_DOMAIN` | `"<team>.cloudflareaccess.com"` |
+| `ACCESS_AUD` | the AUD tag from step 2 |
 
-### How signing in works in a browser
+- **Wrangler:** fill in the three keys already in `wrangler.jsonc` `"vars"`, then run `pnpm run deploy`.
+- **`cf`:** put them under `worker.env` in `cloudflare.config.ts` (`cf migrate` brings them over from
+  `wrangler.jsonc`), then run `cf deploy`.
 
-Cloudflare renders the login and code pages on your team domain. The Worker only serves `/api-docs`, which shows
-*Sign in*, or *Signed in as …* with the sign-out links.
+If `ACCESS_ENABLED` is `"true"` but the other two are empty, every `/api/*` request gets `503` rather than going
+unchecked. Local development and tests stay unprotected: `.dev.vars` and `vitest.config.ts` set
+`ACCESS_ENABLED=false`. To turn Access off, set `ACCESS_ENABLED` back to `"false"` and deploy; delete the application
+in Zero Trust if you no longer need it.
 
-1. *Sign in* on `/api-docs` opens `/api/login?return_to=%2Fapi-docs`.
-2. Access has no session for you yet, so it redirects to
-   `https://<team>.cloudflareaccess.com/cdn-cgi/access/login/<custom domain>?kid=<app AUD>&redirect_url=…`.
-   Cloudflare builds that URL; `redirect_url` carries the original path and query.
-3. You enter your email. A 6-digit code is emailed only if the address is on the list, and it is valid for
-   10 minutes. You enter the code.
-4. Cloudflare sets its session cookies (24 hours) and sends you back to `/api/login?return_to=%2Fapi-docs`.
-   Now the request reaches the Worker, which checks the signed `Cf-Access-Jwt-Assertion` header and redirects to
-   `return_to`. Only paths on the same site are accepted; anything else goes to `/api-docs`.
-5. On `/api-docs`, Swagger's *Try it out* now works, because it sends the session cookie. Before signing in, it fails
-   with "Failed to fetch": the API call is redirected to the login page.
+### Who can sign in
 
-`GET /api/me` returns who is signed in, as `{ "email", "id", "expiresAt" }`. Opened while signed out, it goes through
-the same login first.
+Change the emails in the application's policy:
+- **Dashboard:** *Access → Applications → your application → Policies*.
+- **`cf`:** run `cf zero-trust access applications update <app-id> --body '…'` with the same body as in step 2 and the
+  new email list.
 
-There are two levels of signing out:
-- *Sign out* (`/cdn-cgi/access/logout` on your domain) ends the session for this site. Your Cloudflare team session
-  stays, so *Sign in* can let you straight back in without a new code until that session expires.
-- *Sign out everywhere* (`https://<team>.cloudflareaccess.com/cdn-cgi/access/logout`) ends the team session too, so
-  the next sign-in needs a new code.
+Changes apply straight away, with no redeploy. Cloudflare sends no invitation: send people
+`https://<custom domain>/api/login`. The code arrives when they use it, and only addresses on the list get one.
 
-Outside a browser, a request without a session gets a redirect to the login page. For testing from a terminal,
-`cloudflared access login https://<custom domain>/api/me` signs in through your browser once. After that,
-`cloudflared access curl https://<custom domain>/api/...` sends the session with each request. Access for
-unattended clients (service tokens) is not set up by this kit.
+### Signing in from a browser
+
+- *Sign in* on `/api-docs` opens `/api/login?return_to=%2Fapi-docs`.
+- Access redirects to its own login page on your team domain
+  (`/cdn-cgi/access/login/<custom domain>?kid=<AUD>&redirect_url=…`).
+- You enter your email, then the code, which is valid for 10 minutes.
+- Cloudflare sets a 24-hour session and sends you back to `/api/login`. The Worker then redirects to `return_to`; only
+  paths on the same site are accepted.
+- `/api-docs` now shows *Signed in as …*, and Swagger's *Try it out* works. Before signing in, *Try it out* fails
+  with "Failed to fetch".
+- `GET /api/me` returns who is signed in, as `{ "email", "id", "expiresAt" }`.
+- *Sign out* (`/cdn-cgi/access/logout`) ends the session for this site. *Sign out everywhere*
+  (`https://<team>.cloudflareaccess.com/cdn-cgi/access/logout`) also ends your team session, so the next sign-in
+  needs a new code.
+- From a terminal: `cloudflared access login https://<custom domain>/api/me` signs in once, then
+  `cloudflared access curl https://<custom domain>/api/...` sends the session with each request.
 
 Slice routes do not check sign-in themselves. To know who is calling, use `getAccessUser(context)` from
 `src/common/access.ts`.
-
-To turn Access off again, set `ACCESS_ENABLED` back to `"false"` and deploy. The Access application, policy and list
-stay in Zero Trust until you delete them in the dashboard.
 
 ## Learn more
 

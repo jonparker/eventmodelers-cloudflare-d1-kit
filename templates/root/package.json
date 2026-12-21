@@ -13,8 +13,6 @@
     "test": "vitest run --passWithNoTests",
     "test:watch": "vitest",
     "deploy": "wrangler types worker-configuration.d.ts --env-interface CloudflareBindings --strict-vars=false && node scripts/openapi.ts && node scripts/deploy.ts",
-    "access:setup": "node scripts/access.ts setup",
-    "access:users": "node scripts/access.ts users",
     "run:checks": "node .build-kit/lib/check-commit-scope.cjs"
   },
   "dependencies": {
