@@ -3,6 +3,14 @@
 minimumReleaseAge: 4320
 
 # Packages allowed to run install scripts. pnpm blocks all others.
+# pnpm 11+ reads allowBuilds and pnpm 10 reads onlyBuiltDependencies, so both are kept in step.
+# Without allowBuilds, pnpm 11 writes "set this to true or false" placeholders here and fails
+# every install and script until they are filled in.
+allowBuilds:
+  esbuild: true
+  workerd: true
+  sharp: true
+  protobufjs: false
 onlyBuiltDependencies:
   - esbuild
   - workerd

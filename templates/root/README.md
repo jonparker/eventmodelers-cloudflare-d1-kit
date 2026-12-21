@@ -46,6 +46,16 @@ Wrangler serves the API at http://localhost:8787 against a local D1 database in 
 without logging in to Cloudflare. Outside production the schema is created on the first request. Swagger UI is at
 http://localhost:8787/api-docs and the OpenAPI document at http://localhost:8787/swagger.json.
 
+"Outside production" means `ENVIRONMENT` is not `production`. `wrangler.jsonc` sets it to `production` for
+deploys; `pnpm dev` and the `ENVIRONMENT=development` line in `.dev.vars` override it locally. If a request fails
+with `D1_ERROR: no such table`, the Worker is running as production (for example, `.dev.vars` predates that line
+and Wrangler was started without `pnpm dev`). Add the line, or run the migrations once by hand:
+
+```bash
+curl -X POST http://localhost:8787/_system/migrations \
+  --header 'Authorization: Bearer local-migration-token'
+```
+
 ### Automations
 
 Automation slices react to events with a reactor (`src/slices/**/processor.ts`). A Worker cannot keep a polling loop
