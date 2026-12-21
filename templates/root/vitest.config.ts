@@ -11,6 +11,8 @@ export default defineConfig({
         bindings: {
           ENVIRONMENT: 'test',
           MIGRATION_TOKEN: 'test-migration-token',
+          // Tests never sit behind Cloudflare Access; src/common/access.test.ts turns it on explicitly.
+          ACCESS_ENABLED: 'false',
         },
       },
     }),

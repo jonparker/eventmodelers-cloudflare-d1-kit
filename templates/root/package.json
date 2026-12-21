@@ -13,6 +13,8 @@
     "test": "vitest run --passWithNoTests",
     "test:watch": "vitest",
     "deploy": "wrangler types worker-configuration.d.ts --env-interface CloudflareBindings --strict-vars=false && node scripts/openapi.ts && node scripts/deploy.ts",
+    "access:setup": "node scripts/access.ts setup",
+    "access:users": "node scripts/access.ts users",
     "run:checks": "node .build-kit/lib/check-commit-scope.cjs"
   },
   "dependencies": {
@@ -20,12 +22,14 @@
     "@event-driven-io/emmett-honojs": "0.43.0-beta.54",
     "@event-driven-io/emmett-sqlite": "0.43.0-beta.54",
     "@event-driven-io/pongo": "0.17.0-beta.60",
-    "hono": "4.13.7"
+    "hono": "4.13.7",
+    "jose": "6.3.1"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.1.8",
     "@types/node": "26.5.1",
     "@types/swagger-jsdoc": "6.0.4",
+    "jsonc-parser": "3.3.1",
     "swagger-jsdoc": "6.2.8",
     "typescript": "6.0.3",
     "vitest": "4.1.11",

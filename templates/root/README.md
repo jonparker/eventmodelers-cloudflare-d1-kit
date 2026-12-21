@@ -77,7 +77,9 @@ fires the Cron Trigger by hand.
 | `pnpm test` | Run the tests (`src/**/*.test.ts`) with Vitest inside the Workers runtime |
 | `pnpm build:ts` | Regenerate the Worker types and the OpenAPI document, then type-check |
 | `pnpm build` | `build:ts`, then bundle the Worker with a Wrangler dry run (no deploy) |
-| `pnpm deploy` | Deploy to Cloudflare and migrate the production schema |
+| `pnpm run deploy` | Deploy to Cloudflare, migrate the production schema and, when `ACCESS_ENABLED` is on, set up Cloudflare Access (`run` is needed: `pnpm deploy` is a different, built-in pnpm command) |
+| `pnpm run access:setup` | Create or update the Cloudflare Access login for `/api/*` (the deploy runs this for you) |
+| `pnpm run access:users add\|remove\|list` | Manage who may sign in; add `--log` to save a timestamped copy of the list to `.access/users.log` |
 | `pnpm run:checks` | Run the slice commit-scope checks against the uncommitted changes |
 
 ## How it fits together
@@ -91,7 +93,10 @@ fires the Cron Trigger by hand.
 | `src/common/processors.ts` | Runs every automation processor until it has caught up |
 | `src/common/systemApi.ts` | `POST /_system/migrations`, `POST /_system/processors`, `/swagger.json`, `/api-docs` |
 | `scripts/openapi.ts` | Builds the OpenAPI document from the `@openapi` blocks in `src/slices/**/routes.ts` |
-| `scripts/deploy.ts` | Deploys, rotates `MIGRATION_TOKEN` and migrates the schema |
+| `src/common/access.ts` | Cloudflare Access check for `/api/*`, `GET /api/me`, `GET /api/login`, and the sign-in line on `/api-docs` |
+| `scripts/deploy.ts` | Deploys, rotates `MIGRATION_TOKEN`, migrates the schema, and runs `scripts/access.ts setup` when Access is on |
+| `scripts/access.ts` | Sets up Cloudflare Access (email code login) and manages the list of people allowed to sign in |
+| `scripts/wrangler-config.ts` | Reads `wrangler.jsonc` for the deploy and Access scripts |
 
 The event store owns the whole schema: its event tables, its migration ledger and every read model collection. There
 are no SQL migration files. Inline projections update the read models in the same D1 transaction that appends the
@@ -104,16 +109,103 @@ may call the API from; it defaults to `http://localhost:3000,http://localhost:30
 
 ```bash
 pnpm exec wrangler login
-pnpm deploy
+pnpm run deploy
 ```
 
 `wrangler deploy` creates the D1 database on the first deploy (the `DB` binding in `wrangler.jsonc` has no
 `database_id`) and reuses it afterwards. The script then stores a fresh random `MIGRATION_TOKEN` with
-`wrangler secret put` and calls `POST /_system/migrations` to create or update the schema. Production never changes
-the schema from an ordinary request.
+`wrangler secret put` and calls `POST /_system/migrations` to create or update the schema, through the
+`workers.dev` URL when there is one. Production never changes the schema from an ordinary request.
 
-The deployed API has no authentication. Use a development account and synthetic data only, or add authentication
-before exposing real data.
+By default the deployed API has no authentication: anyone with the URL can call it. Use a development account and
+synthetic data only, or turn on the email code login below before exposing real data.
+
+## Restrict the API with Cloudflare Access (email code login)
+
+With `ACCESS_ENABLED` on, every `/api/*` endpoint needs a sign-in with a one-time code sent by email.
+`/api-docs` and `/swagger.json` stay public. [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/)
+handles the login on your custom domain, and the Worker also checks Access's signed token on every `/api/*` request,
+so the `workers.dev` URL cannot be used to get around it (there, `/api/*` always answers `401`).
+
+### Turn it on
+
+1. **Zero Trust, once per account.** Open Zero Trust in the Cloudflare dashboard and choose a team name; the free
+   plan is enough. Your team domain is then `<team>.cloudflareaccess.com`. Optionally brand the login page under
+   *Settings → Custom pages*.
+2. **A custom domain.** Access protects a hostname, so `wrangler.jsonc` needs exactly one route like
+   `{ "pattern": "api.example.com", "custom_domain": true }`. The Worker accepts tokens from a single Access
+   application, so keep one custom domain while Access is on. Keep `"workers_dev": true`: the deploy migrates
+   through it.
+3. **An API token for Access**, created under *My Profile → API Tokens* with these **Account** permissions:
+   *Access: Apps and Policies* (Edit), *Access: Organizations, Identity Providers, and Groups* (Edit) and
+   *Zero Trust* (Edit). Pass it as `CLOUDFLARE_ACCESS_API_TOKEN`, not `CLOUDFLARE_API_TOKEN`, so Wrangler keeps
+   using your `wrangler login`. Set `"account_id"` in `wrangler.jsonc` or export `CLOUDFLARE_ACCOUNT_ID`.
+4. **Switch it on** with `"ACCESS_ENABLED": "true"` in `wrangler.jsonc` `vars`, then deploy:
+
+   ```bash
+   export CLOUDFLARE_ACCESS_API_TOKEN=<token>
+   pnpm run deploy
+   ```
+
+   After the Worker is deployed, `scripts/access.ts setup` creates or updates:
+   - the One-time PIN login method;
+   - a Zero Trust email list `<name> users`;
+   - an Access policy that allows that list;
+   - an Access application on `<custom domain>/api`.
+
+   It then stores `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN` as Worker secrets. Running it again changes nothing that is
+   already in step. If the Access token is missing, the deploy stops before it changes anything.
+
+5. **Allow people to sign in:**
+
+   ```bash
+   pnpm run access:users add you@example.com grandma@example.com --log
+   pnpm run access:users remove grandma@example.com --log
+   pnpm run access:users list --log
+   ```
+
+   A change takes effect straight away, with no redeploy. Cloudflare sends no invitation: send people the sign-in
+   link `https://<custom domain>/api/login`, and the code arrives when they use it. `--log` appends a timestamped
+   copy of the whole list to `.access/users.log`, for reference. It is gitignored because it holds email addresses.
+
+Local development and tests never sit behind Access: `.dev.vars` and `vitest.config.ts` set `ACCESS_ENABLED=false`.
+
+### How signing in works in a browser
+
+Cloudflare renders the login and code pages on your team domain. The Worker only serves `/api-docs`, which shows
+*Sign in*, or *Signed in as …* with the sign-out links.
+
+1. *Sign in* on `/api-docs` opens `/api/login?return_to=%2Fapi-docs`.
+2. Access has no session for you yet, so it redirects to
+   `https://<team>.cloudflareaccess.com/cdn-cgi/access/login/<custom domain>?kid=<app AUD>&redirect_url=…`.
+   Cloudflare builds that URL; `redirect_url` carries the original path and query.
+3. You enter your email. A 6-digit code is emailed only if the address is on the list, and it is valid for
+   10 minutes. You enter the code.
+4. Cloudflare sets its session cookies (24 hours) and sends you back to `/api/login?return_to=%2Fapi-docs`.
+   Now the request reaches the Worker, which checks the signed `Cf-Access-Jwt-Assertion` header and redirects to
+   `return_to`. Only paths on the same site are accepted; anything else goes to `/api-docs`.
+5. On `/api-docs`, Swagger's *Try it out* now works, because it sends the session cookie. Before signing in, it fails
+   with "Failed to fetch": the API call is redirected to the login page.
+
+`GET /api/me` returns who is signed in, as `{ "email", "id", "expiresAt" }`. Opened while signed out, it goes through
+the same login first.
+
+There are two levels of signing out:
+- *Sign out* (`/cdn-cgi/access/logout` on your domain) ends the session for this site. Your Cloudflare team session
+  stays, so *Sign in* can let you straight back in without a new code until that session expires.
+- *Sign out everywhere* (`https://<team>.cloudflareaccess.com/cdn-cgi/access/logout`) ends the team session too, so
+  the next sign-in needs a new code.
+
+Outside a browser, a request without a session gets a redirect to the login page. For testing from a terminal,
+`cloudflared access login https://<custom domain>/api/me` signs in through your browser once. After that,
+`cloudflared access curl https://<custom domain>/api/...` sends the session with each request. Access for
+unattended clients (service tokens) is not set up by this kit.
+
+Slice routes do not check sign-in themselves. To know who is calling, use `getAccessUser(context)` from
+`src/common/access.ts`.
+
+To turn Access off again, set `ACCESS_ENABLED` back to `"false"` and deploy. The Access application, policy and list
+stay in Zero Trust until you delete them in the dashboard.
 
 ## Learn more
 

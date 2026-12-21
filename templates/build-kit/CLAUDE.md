@@ -38,6 +38,11 @@ If not tasked explicitely to change routes, ignore routes*.ts — except the `ro
 building: the build skill owns that file, and its `@openapi` block has to stay in step with the slice's
 fields (the `openapi-annotation` check blocks the commit otherwise).
 
+Sign-in is not a slice's job. Every slice route lives under `/api/*`, and when the project turns Cloudflare Access on
+(`ACCESS_ENABLED` in `wrangler.jsonc`), `src/common/access.ts` refuses unsigned requests before any slice runs. Never
+add auth checks, auth headers or `security`/`401` entries to a slice's `routes.ts`. When a slice needs to know who is
+calling, read it with `getAccessUser(context)` from `src/common/access.ts`: it is `undefined` while Access is off.
+
 Ignore case for files and slices in prompts. "CartItems" slice is the same as "cartitems"
 
 Do not change files with tests unless explicitely instructed, or the change brings the test in line with slice.json (e.g. step 4's field/spec diff): *.test.ts

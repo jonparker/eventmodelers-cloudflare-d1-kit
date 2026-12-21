@@ -16,6 +16,11 @@
 		"crons": ["* * * * *"]
 	},
 	"vars": {
-		"ENVIRONMENT": "production"
+		"ENVIRONMENT": "production",
+		// "true" puts every /api/* endpoint behind Cloudflare Access (email code login); /api-docs stays public.
+		// Needs a "routes" entry with "custom_domain": true, keeps "workers_dev": true (deploy migrates through
+		// it), and CLOUDFLARE_ACCESS_API_TOKEN set when you deploy. See README "Restrict the API with
+		// Cloudflare Access".
+		"ACCESS_ENABLED": "false"
 	}
 }
