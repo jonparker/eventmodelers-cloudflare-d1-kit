@@ -8,7 +8,9 @@ const document = swaggerJsdoc({
   definition: {
     openapi: '3.0.0',
     info: { title: 'API', version: '1.0.0' },
-    servers: [{ url: 'http://localhost:8787', description: 'Local development' }],
+    // Relative, so Swagger UI's "Try it out" calls whichever host served /swagger.json:
+    // localhost under `pnpm dev`, the workers.dev URL or custom domain once deployed.
+    servers: [{ url: '/', description: 'This server' }],
     components: {
       securitySchemes: {
         bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
