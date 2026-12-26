@@ -16,6 +16,8 @@
 		"crons": ["* * * * *"]
 	},
 	"vars": {
-		"ENVIRONMENT": "production"
+		"ENVIRONMENT": "production",
+		// "true" requires a passkey sign-in for the API. See README "Sign in with passkeys".
+		"PASSKEYS_ENABLED": "false"
 	}
 }

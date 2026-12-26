@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import type { Context } from 'hono';
 import { eventStore } from './eventStore';
 import openApiDocument from './openapi.json';
+import { migratePasskeys, passkeyConfigFromEnv } from './passkeys';
 import { runProcessors } from './processors';
 
 // Set with `wrangler secret put MIGRATION_TOKEN` (deployed) or in .dev.vars (local).
@@ -17,6 +18,7 @@ export const systemApi = (): WebApiSetup => (router) => {
     if (!isAuthorized(context)) return context.body(null, 401);
 
     await eventStore.schema.migrate();
+    await migratePasskeys();
 
     return NoContent({ context });
   });
@@ -38,10 +40,12 @@ export const systemApi = (): WebApiSetup => (router) => {
     context.html(`<!doctype html>
 <html>
   <head>
+    <meta charset="utf-8" />
     <title>API</title>
     <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css" />
   </head>
   <body>
+    ${passkeyConfigFromEnv().enabled ? '<p style="font-family: sans-serif; margin: 16px"><a href="/api/auth">Sign in with a passkey</a> to use “Try it out”.</p>' : ''}
     <div id="swagger-ui"></div>
     <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
     <script>SwaggerUIBundle({ url: '/swagger.json', dom_id: '#swagger-ui' });</script>

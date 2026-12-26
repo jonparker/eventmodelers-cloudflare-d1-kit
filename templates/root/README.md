@@ -90,11 +90,14 @@ fires the Cron Trigger by hand.
 | `src/common/slices.ts` | Every slice's routes and processors, registered by the build agent |
 | `src/common/processors.ts` | Runs every automation processor until it has caught up |
 | `src/common/systemApi.ts` | `POST /_system/migrations`, `POST /_system/processors`, `/swagger.json`, `/api-docs` |
+| `src/common/passkeys.ts` | Optional passkey sign-in: `/api/auth/*`, sessions, and the check in front of every other route |
+| `src/common/passkeyPage.ts` | The built-in sign-in page at `/api/auth` |
 | `scripts/openapi.ts` | Builds the OpenAPI document from the `@openapi` blocks in `src/slices/**/routes.ts` |
 | `scripts/deploy.ts` | Deploys, rotates `MIGRATION_TOKEN` and migrates the schema |
 
-The event store owns the whole schema: its event tables, its migration ledger and every read model collection. There
-are no SQL migration files. Inline projections update the read models in the same D1 transaction that appends the
+The event store owns the schema: its event tables, its migration ledger and every read model collection. The only
+other tables are the `passkey_*` ones, created by the same migration call when passkeys are on. There are no SQL
+migration files. Inline projections update the read models in the same D1 transaction that appends the
 events, so reads never lag behind writes.
 
 `CORS_ORIGINS` (comma-separated, set in `wrangler.jsonc` `vars` or `.dev.vars`) lists the origins a browser front end
@@ -112,8 +115,65 @@ pnpm deploy
 `wrangler secret put` and calls `POST /_system/migrations` to create or update the schema. Production never changes
 the schema from an ordinary request.
 
-The deployed API has no authentication. Use a development account and synthetic data only, or add authentication
-before exposing real data.
+By default the deployed API has no authentication: anyone with the URL can call it. Use a development account and
+synthetic data only, or turn on passkeys below before exposing real data.
+
+## Sign in with passkeys
+
+With passkeys on, every route needs a sign-in except `/api-docs`, `/swagger.json` and the sign-in routes themselves
+(`/_system/*` keeps its own token). People sign in with their fingerprint, face or device PIN: there are no passwords,
+no emails and no other service to set up. Accounts, passkeys and sessions are stored in the project's D1 database.
+
+### Turn it on
+
+1. Choose the domain first. A passkey only works on the domain it was created on, so moving from `workers.dev` to a
+   custom domain later means everyone has to sign up again.
+2. In `wrangler.jsonc`, set `PASSKEYS_ENABLED` to `"true"` and run `pnpm run deploy`.
+3. Set the code people need to create an account. Make it long and random, because anyone who has it can sign up:
+
+   ```bash
+   pnpm exec wrangler secret put PASSKEY_SIGNUP_CODE
+   ```
+
+4. Open `https://<your domain>/api/auth`, enter a name and the code, and create your passkey. *Try it out* on
+   `/api-docs` then works in the same browser.
+
+To try it locally, set `PASSKEYS_ENABLED=true` and `PASSKEY_SIGNUP_CODE` in `.dev.vars` and open
+http://localhost:8787/api/auth. Use `localhost`, not `127.0.0.1`: passkeys do not work on IP addresses.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `PASSKEYS_ENABLED` | `"false"` | `"true"` turns sign-in on |
+| `PASSKEY_SIGNUP_CODE` (secret) | not set | Needed to create an account. While it is not set, sign-up is closed and existing accounts keep working |
+| `PASSKEY_OPEN_SIGNUP` | not set | `"true"` lets anyone create an account, without a code |
+| `PASSKEY_RP_ID` | the request's hostname | The domain passkeys belong to. Set it to the shared parent (`example.com`) when the front end and the API are on different subdomains |
+
+### Manage accounts
+
+There is no account recovery, so ask people to add a second passkey (*Add another passkey* on `/api/auth`) unless
+theirs syncs between devices. Someone who loses every passkey has to sign up again and gets a new account id.
+
+A session lasts 7 days. Removing an account also ends its sessions and removes its passkeys:
+
+```bash
+pnpm exec wrangler d1 execute DB --remote --command "SELECT id, name, created_at FROM passkey_users"
+pnpm exec wrangler d1 execute DB --remote --command "DELETE FROM passkey_users WHERE id = '<id>'"
+```
+
+### Use it from code
+
+- **Slices:** `getPasskeyUser(context)` from `src/common/passkeys.ts` returns the caller as `{ id, name }`. The name is
+  whatever the person typed, so use the `id` to decide who owns something. Passkeys only decide who gets in: every
+  signed-in person can call every route until a slice checks more.
+- **Your own front end:** make the calls that `src/common/passkeyPage.ts` makes. The session is a `SameSite=Lax`
+  cookie, so the front end must be on the same site as the API: the same origin, or another subdomain of the same
+  domain. For another origin, list it in `CORS_ORIGINS`, send requests with `credentials: 'include'`, and set
+  `PASSKEY_RP_ID`. A local dev server that proxies `/api` to the Worker also needs its origin (for example
+  `http://localhost:5173`) in `CORS_ORIGINS`.
+- **Scripts and other services:** there are no API keys. They cannot sign in while passkeys are on.
+
+The sign-in routes have no rate limit of their own. For a public API, add a
+[rate limiting rule](https://developers.cloudflare.com/waf/rate-limiting-rules/) for `/api/auth/*`.
 
 ## Learn more
 

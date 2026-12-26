@@ -4,3 +4,7 @@ MIGRATION_TOKEN=local-migration-token
 # Overrides ENVIRONMENT=production from wrangler.jsonc for local dev only (never deployed), so the
 # schema is created on the first request however Wrangler is started, not only via `pnpm dev`.
 ENVIRONMENT=development
+# Passkey sign-in is off locally. To try it, set this to true and uncomment the sign-up code, then open
+# http://localhost:8787/api/auth
+PASSKEYS_ENABLED=false
+# PASSKEY_SIGNUP_CODE=local-signup-code

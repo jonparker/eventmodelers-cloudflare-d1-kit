@@ -38,6 +38,12 @@ If not tasked explicitely to change routes, ignore routes*.ts — except the `ro
 building: the build skill owns that file, and its `@openapi` block has to stay in step with the slice's
 fields (the `openapi-annotation` check blocks the commit otherwise).
 
+Sign-in is not a slice's job. When the project turns passkeys on (the `PASSKEYS_ENABLED` Worker variable),
+`src/common/passkeys.ts` refuses requests without a session before any slice runs. Never add sign-in checks to a
+slice's `routes.ts`, and never register a slice route under `/api/auth`. When slice.json has a field for the
+signed-in person, fill it from `getPasskeyUser(context)` in `src/common/passkeys.ts`: use its `id`, never its `name`,
+to identify them. It is `undefined` while passkeys are off.
+
 Ignore case for files and slices in prompts. "CartItems" slice is the same as "cartitems"
 
 Do not change files with tests unless explicitely instructed, or the change brings the test in line with slice.json (e.g. step 4's field/spec diff): *.test.ts
