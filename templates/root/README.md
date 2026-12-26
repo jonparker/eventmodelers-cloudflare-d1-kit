@@ -90,7 +90,9 @@ fires the Cron Trigger by hand.
 | `src/common/slices.ts` | Every slice's routes and processors, registered by the build agent |
 | `src/common/processors.ts` | Runs every automation processor until it has caught up |
 | `src/common/systemApi.ts` | `POST /_system/migrations`, `POST /_system/processors`, `/swagger.json`, `/api-docs` |
-| `src/common/passkeys.ts` | Optional passkey sign-in: `/api/auth/*`, sessions, and the check in front of every other route |
+| `src/common/passkeys.ts` | Optional sign-in with emailed codes and passkeys: `/api/auth/*`, sessions, and the check in front of every other route |
+| `src/common/emailCodes.ts` | Creates and checks the one-time codes, and limits how many can be requested |
+| `src/common/email.ts` | Sends email through Cloudflare |
 | `src/common/passkeyPage.ts` | The built-in sign-in page at `/api/auth` |
 | `scripts/openapi.ts` | Builds the OpenAPI document from the `@openapi` blocks in `src/slices/**/routes.ts` |
 | `scripts/deploy.ts` | Deploys, rotates `MIGRATION_TOKEN` and migrates the schema |
@@ -120,60 +122,78 @@ synthetic data only, or turn on passkeys below before exposing real data.
 
 ## Sign in with passkeys
 
-With passkeys on, every route needs a sign-in except `/api-docs`, `/swagger.json` and the sign-in routes themselves
-(`/_system/*` keeps its own token). People sign in with their fingerprint, face or device PIN: there are no passwords,
-no emails and no other service to set up. Accounts, passkeys and sessions are stored in the project's D1 database.
+With this on, every route needs a sign-in except `/api-docs`, `/swagger.json` and the sign-in routes themselves
+(`/_system/*` keeps its own token). There are no passwords:
+
+1. A new person enters their email address and gets a one-time code. That creates their account.
+2. They create a passkey, and from then on sign in with their fingerprint, face or device PIN.
+3. If they lose their passkeys, an emailed code gets them back into the same account.
+
+Accounts, passkeys and sessions are stored in the project's D1 database. Codes are sent with
+[Cloudflare Email Sending](https://developers.cloudflare.com/email-service/), which needs the Workers Paid plan and a
+domain on Cloudflare.
 
 ### Turn it on
 
-1. Choose the domain first. A passkey only works on the domain it was created on, so moving from `workers.dev` to a
-   custom domain later means everyone has to sign up again.
-2. In `wrangler.jsonc`, set `PASSKEYS_ENABLED` to `"true"` and run `pnpm run deploy`.
-3. Set the code people need to create an account. Make it long and random, because anyone who has it can sign up:
+1. Serve the Worker on your own domain first. A passkey only works on the domain it was created on, so after a move
+   from `workers.dev` everyone has to create a new one.
+2. In the Cloudflare dashboard, set up your domain for Email Sending.
+3. In `wrangler.jsonc`, uncomment `send_email`, set `PASSKEY_EMAIL_FROM` to an address on that domain (for example
+   `signin@example.com`), and set `PASSKEYS_ENABLED` to `"true"`. Then run `pnpm run deploy`.
+4. Say who may create an account, as a comma-separated list. It is a secret so that the addresses stay out of git:
 
    ```bash
-   pnpm exec wrangler secret put PASSKEY_SIGNUP_CODE
+   pnpm exec wrangler secret put PASSKEY_ALLOWED_EMAILS
    ```
 
-4. Open `https://<your domain>/api/auth`, enter a name and the code, and create your passkey. *Try it out* on
-   `/api-docs` then works in the same browser.
+5. Open `https://<your domain>/api/auth` and sign in. *Try it out* on `/api-docs` then works in the same browser.
 
-To try it locally, set `PASSKEYS_ENABLED=true` and `PASSKEY_SIGNUP_CODE` in `.dev.vars` and open
-http://localhost:8787/api/auth. Use `localhost`, not `127.0.0.1`: passkeys do not work on IP addresses.
+If no code arrives, run `pnpm exec wrangler tail` and ask for another one. The page never says whether an address may
+sign in, so a failed send, or an address that is not on the list, looks the same as a sent code.
+
+To try it locally, uncomment `send_email` and set `PASSKEYS_ENABLED=true` in `.dev.vars`, then open
+http://localhost:8787/api/auth and use an address from `PASSKEY_ALLOWED_EMAILS`. Wrangler does not send the email:
+it prints the path of a file with the text, including the code, in the terminal. Use `localhost`, not `127.0.0.1`: passkeys do not work on IP addresses.
 
 | Setting | Default | What it does |
 |---|---|---|
 | `PASSKEYS_ENABLED` | `"false"` | `"true"` turns sign-in on |
-| `PASSKEY_SIGNUP_CODE` (secret) | not set | Needed to create an account. While it is not set, sign-up is closed and existing accounts keep working |
-| `PASSKEY_OPEN_SIGNUP` | not set | `"true"` lets anyone create an account, without a code |
+| `PASSKEY_EMAIL_FROM` | not set | The address codes are sent from. Until this and `send_email` are set, no codes can be sent |
+| `PASSKEY_ALLOWED_EMAILS` (secret) | not set | Who may create an account. While it is not set, nobody new can; existing accounts keep working |
+| `PASSKEY_OPEN_SIGNUP` | not set | `"true"` lets anyone with an email address create an account |
 | `PASSKEY_RP_ID` | the request's hostname | The domain passkeys belong to. Set it to the shared parent (`example.com`) when the front end and the API are on different subdomains |
+
+### How it is protected
+
+- A code works once, for 10 minutes, in the browser that asked for it, and allows 5 tries.
+- Each email address can be sent 5 codes an hour, and each network can ask for 20. For a public API, also add a
+  [rate limiting rule](https://developers.cloudflare.com/waf/rate-limiting-rules/) for `/api/auth/*`.
+- Adding a passkey needs a sign-in from the last 10 minutes. Removing one needs that sign-in to be with a passkey.
+- Anyone who can read a person's email can get into their account, as with most password resets.
 
 ### Manage accounts
 
-There is no account recovery, so ask people to add a second passkey (*Add another passkey* on `/api/auth`) unless
-theirs syncs between devices. Someone who loses every passkey has to sign up again and gets a new account id.
-
-A session lasts 7 days. Removing an account also ends its sessions and removes its passkeys:
+A session lasts 7 days. Removing a passkey ends the sessions it started. To remove a person, take them out of
+`PASSKEY_ALLOWED_EMAILS` **and** delete their account, which also ends their sessions and removes their passkeys.
+Doing only one of the two is not enough:
 
 ```bash
-pnpm exec wrangler d1 execute DB --remote --command "SELECT id, name, created_at FROM passkey_users"
+pnpm exec wrangler d1 execute DB --remote --command "SELECT id, email FROM passkey_users"
 pnpm exec wrangler d1 execute DB --remote --command "DELETE FROM passkey_users WHERE id = '<id>'"
 ```
 
 ### Use it from code
 
-- **Slices:** `getPasskeyUser(context)` from `src/common/passkeys.ts` returns the caller as `{ id, name }`. The name is
-  whatever the person typed, so use the `id` to decide who owns something. Passkeys only decide who gets in: every
-  signed-in person can call every route until a slice checks more.
+- **Slices:** `getPasskeyUser(context)` from `src/common/passkeys.ts` returns the caller as `{ id, email }`. Store the
+  `id` in events, never the email: events are permanent. Sign-in only decides who gets in: every signed-in person can
+  call every route until a slice checks more.
 - **Your own front end:** make the calls that `src/common/passkeyPage.ts` makes. The session is a `SameSite=Lax`
   cookie, so the front end must be on the same site as the API: the same origin, or another subdomain of the same
   domain. For another origin, list it in `CORS_ORIGINS`, send requests with `credentials: 'include'`, and set
   `PASSKEY_RP_ID`. A local dev server that proxies `/api` to the Worker also needs its origin (for example
   `http://localhost:5173`) in `CORS_ORIGINS`.
+- **Another email provider:** change `src/common/email.ts`. Nothing else knows how email is sent.
 - **Scripts and other services:** there are no API keys. They cannot sign in while passkeys are on.
-
-The sign-in routes have no rate limit of their own. For a public API, add a
-[rate limiting rule](https://developers.cloudflare.com/waf/rate-limiting-rules/) for `/api/auth/*`.
 
 ## Learn more
 

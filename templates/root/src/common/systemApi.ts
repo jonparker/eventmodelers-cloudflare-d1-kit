@@ -45,7 +45,7 @@ export const systemApi = (): WebApiSetup => (router) => {
     <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css" />
   </head>
   <body>
-    ${passkeyConfigFromEnv().enabled ? '<p style="font-family: sans-serif; margin: 16px"><a href="/api/auth">Sign in with a passkey</a> to use “Try it out”.</p>' : ''}
+    ${passkeyConfigFromEnv().enabled ? '<p style="font-family: sans-serif; margin: 16px"><a href="/api/auth">Sign in</a> to use “Try it out”.</p>' : ''}
     <div id="swagger-ui"></div>
     <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
     <script>SwaggerUIBundle({ url: '/swagger.json', dom_id: '#swagger-ui' });</script>

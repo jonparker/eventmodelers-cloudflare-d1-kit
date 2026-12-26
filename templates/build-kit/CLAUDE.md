@@ -41,8 +41,9 @@ fields (the `openapi-annotation` check blocks the commit otherwise).
 Sign-in is not a slice's job. When the project turns passkeys on (the `PASSKEYS_ENABLED` Worker variable),
 `src/common/passkeys.ts` refuses requests without a session before any slice runs. Never add sign-in checks to a
 slice's `routes.ts`, and never register a slice route under `/api/auth`. When slice.json has a field for the
-signed-in person, fill it from `getPasskeyUser(context)` in `src/common/passkeys.ts`: use its `id`, never its `name`,
-to identify them. It is `undefined` while passkeys are off.
+signed-in person, fill it from `getPasskeyUser(context)` in `src/common/passkeys.ts`: store its `id`, never its
+`email`: events are permanent, so an email address in one can never be removed. It is `undefined` while passkeys
+are off.
 
 Ignore case for files and slices in prompts. "CartItems" slice is the same as "cartitems"
 
