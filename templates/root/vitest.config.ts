@@ -11,6 +11,8 @@ export default defineConfig({
         bindings: {
           ENVIRONMENT: 'test',
           MIGRATION_TOKEN: 'test-migration-token',
+          // Slice tests run without sign-in; src/common/passkeys.test.ts turns it on explicitly.
+          PASSKEYS_ENABLED: 'false',
         },
       },
     }),

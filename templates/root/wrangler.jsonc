@@ -15,7 +15,14 @@
 	"triggers": {
 		"crons": ["* * * * *"]
 	},
+	// Emails sign-in codes. Uncomment it before turning on PASSKEYS_ENABLED. It needs the Workers Paid plan and a
+	// domain set up in Cloudflare Email Sending. See README "Sign in with passkeys".
+	// "send_email": [{ "name": "EMAIL" }],
 	"vars": {
-		"ENVIRONMENT": "production"
+		"ENVIRONMENT": "production",
+		// "true" requires a sign-in for the API. See README "Sign in with passkeys".
+		"PASSKEYS_ENABLED": "false",
+		// The address sign-in codes come from, on your Cloudflare Email Sending domain.
+		"PASSKEY_EMAIL_FROM": ""
 	}
 }

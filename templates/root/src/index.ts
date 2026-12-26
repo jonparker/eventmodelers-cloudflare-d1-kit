@@ -3,15 +3,11 @@ import { env } from 'cloudflare:workers';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { eventStore } from './common/eventStore';
+import { corsOrigins } from './common/origins';
+import { migratePasskeys, passkeyApi, passkeyGuard } from './common/passkeys';
 import { runProcessors } from './common/processors';
 import { sliceApis } from './common/slices';
 import { systemApi } from './common/systemApi';
-
-const corsOrigins = (
-  (env as { CORS_ORIGINS?: string }).CORS_ORIGINS ?? 'http://localhost:3000,http://localhost:3001'
-)
-  .split(',')
-  .map((origin) => origin.trim());
 
 const app = new Hono();
 
@@ -21,10 +17,13 @@ const app = new Hono();
 if (env.ENVIRONMENT !== 'production') {
   let migrated: Promise<unknown> | undefined;
   app.use('*', async (_context, next) => {
-    migrated ??= eventStore.schema.migrate().catch((error: unknown) => {
-      migrated = undefined;
-      throw error;
-    });
+    migrated ??= eventStore.schema
+      .migrate()
+      .then(() => migratePasskeys())
+      .catch((error: unknown) => {
+        migrated = undefined;
+        throw error;
+      });
     await migrated;
     await next();
   });
@@ -40,8 +39,11 @@ app.use(
   }),
 );
 
+// Requires a passkey sign-in when PASSKEYS_ENABLED is "true". After CORS, so a front end can read the 401.
+app.use('*', passkeyGuard());
+
 configureApplication(app, {
-  apis: [systemApi(), ...sliceApis],
+  apis: [systemApi(), passkeyApi(), ...sliceApis],
 });
 
 export default {
