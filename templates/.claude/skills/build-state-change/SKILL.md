@@ -353,7 +353,23 @@ Return values must be JSON-safe: convert every `bigint` (stream versions, global
 
 ### Step 5a — Route definition (required)
 
-The app builds its OpenAPI document (`/swagger.json`, Swagger UI at `/api-docs`) from the routes registered with `router.openapi`. A handler registered with plain `router.post(...)` is **invisible** there and its request is not validated, so the `openapi-route` commit check rejects it. The shared parts (`problem`, `commandAccepted`, `ifMatchHeader`, `etagHeader`) come from `src/common/api.ts`, which is shared infra and outside a slice's commit scope.
+The app generates its OpenAPI document from the routes that are registered with `router.openapi(route, handler)`. That document is served as JSON at `/swagger.json`, and Swagger UI at `/api-docs` displays it.
+
+Never register a handler with plain `router.post(...)`. The endpoint would still answer requests, but:
+
+- it would be missing from the OpenAPI document at `/swagger.json` and from Swagger UI at `/api-docs`, so nobody reading the API documentation could find it
+- its requests would not be validated, because the Zod schemas only run for routes registered with `router.openapi`
+
+The `openapi-route` commit check therefore rejects a `routes.ts` that contains a plain `router.post(...)`.
+
+Import the parts that every command route shares from `src/common/api.ts`:
+
+- `ifMatchHeader` — request schema for the optional `If-Match` header
+- `commandAccepted` — body schema of the `201` response
+- `etagHeader` — schema for the `ETag` header of the `201` response
+- `problem(description)` — an error response with a problem details body
+
+Do not edit `src/common/api.ts` while building a slice: it is shared by all slices, and the commit check rejects a slice commit that changes it.
 
 Everything in the route comes from slice.json — same rule as the code: no invented fields, no guessed types.
 
