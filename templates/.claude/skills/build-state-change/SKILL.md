@@ -246,8 +246,8 @@ File: `src/slices/{context}/{SliceName}/routes.ts`
 > **Pattern reference**: the template below is the full pattern — the `@openapi` annotation (Step 5a), optimistic concurrency and the response. If the project already has slices under `src/slices/`, open one of their `routes.ts` files first and match it.
 
 Error handling needs no try/catch: Emmett's problem-details middleware turns an `EmmettError` with
-`errorCode: 409` into `409 Conflict`, a stale `If-Match` into `412 Precondition Failed`, and anything else into `500`,
-each as an RFC 9457 problem details body.
+`errorCode: 409` into `409 Conflict`, a stale `If-Match` into `412 Precondition Failed`, and anything else into `500`
+(`503` when the database is temporarily unavailable), each as an RFC 9457 problem details body.
 
 ```typescript
 import { assertNotEmptyString } from '@event-driven-io/emmett';

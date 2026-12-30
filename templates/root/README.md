@@ -48,7 +48,7 @@ http://localhost:8787/api-docs and the OpenAPI document at http://localhost:8787
 
 "Outside production" means `ENVIRONMENT` is not `production`. `wrangler.jsonc` sets it to `production` for
 deploys; `pnpm dev` and the `ENVIRONMENT=development` line in `.dev.vars` override it locally. If a request fails
-with `D1_ERROR: no such table`, the Worker is running as production (for example, `.dev.vars` predates that line
+with `500` and the Worker logs `D1_ERROR: no such table`, the Worker is running as production (for example, `.dev.vars` predates that line
 and Wrangler was started without `pnpm dev`). Add the line, or run the migrations once by hand:
 
 ```bash
@@ -89,6 +89,7 @@ fires the Cron Trigger by hand.
 | `src/common/pongo.ts` | Pongo client that slices use to query their read models |
 | `src/common/slices.ts` | Every slice's routes and processors, registered by the build agent |
 | `src/common/processors.ts` | Runs every automation processor until it has caught up |
+| `src/common/problemDetails.ts` | Answers database errors with `500` or `503` and logs the details instead of returning them |
 | `src/common/systemApi.ts` | `POST /_system/migrations`, `POST /_system/processors`, `/swagger.json`, `/api-docs` |
 | `scripts/openapi.ts` | Builds the OpenAPI document from the `@openapi` blocks in `src/slices/**/routes.ts` |
 | `scripts/deploy.ts` | Deploys, rotates `MIGRATION_TOKEN` and migrates the schema |

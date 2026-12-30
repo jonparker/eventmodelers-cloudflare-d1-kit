@@ -1,0 +1,11 @@
+{
+  "name": "cloudflare-d1-kit-verify",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "local": "node run.ts local",
+    "cloudflare": "node run.ts cloudflare",
+    "url": "node run.ts url"
+  }
+}

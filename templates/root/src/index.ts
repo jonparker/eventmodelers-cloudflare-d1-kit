@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { eventStore } from './common/eventStore';
+import { mapError } from './common/problemDetails';
 import { runProcessors } from './common/processors';
 import { sliceApis } from './common/slices';
 import { systemApi } from './common/systemApi';
@@ -42,6 +43,7 @@ app.use(
 
 configureApplication(app, {
   apis: [systemApi(), ...sliceApis],
+  mapError,
 });
 
 export default {
