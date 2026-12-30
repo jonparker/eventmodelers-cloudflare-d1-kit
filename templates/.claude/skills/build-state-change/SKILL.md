@@ -243,82 +243,70 @@ Put these in their own `describe` block named after the storyline (same pattern 
 
 File: `src/slices/{context}/{SliceName}/routes.ts`
 
-> **Pattern reference**: the template below is the full pattern — the `@openapi` annotation (Step 5a), optimistic concurrency and the response. If the project already has slices under `src/slices/`, open one of their `routes.ts` files first and match it.
+> **Pattern reference**: the template below is the full pattern — the route definition (Step 5a), optimistic concurrency and the response. If the project already has slices under `src/slices/`, open one of their `routes.ts` files first and match it.
 
-Error handling needs no try/catch: Emmett's problem-details middleware turns an `EmmettError` with
+The route is declared once with `createRoute`: its Zod schemas validate the request, type the handler and generate
+the OpenAPI document. Do not validate again in the handler — no `assertNotEmptyString`, no `context.req.json()`; read
+the parsed values with `context.req.valid(...)`. The schemas check only the *shape* of the request. Business rules
+stay in `decide`.
+
+Error handling needs no try/catch: a request that does not match the schemas is answered with `400` before the
+handler runs, and Emmett's problem-details middleware turns an `EmmettError` with
 `errorCode: 409` into `409 Conflict`, a stale `If-Match` into `412 Precondition Failed`, and anything else into `500`,
 each as an RFC 9457 problem details body.
 
 ```typescript
-import { assertNotEmptyString } from '@event-driven-io/emmett';
+import { getETagValueFromIfMatch, setETag, toWeakETag } from '@event-driven-io/emmett-honojs';
+import { createRoute, z } from '@hono/zod-openapi';
 import {
-  getETagValueFromIfMatch,
-  HttpResponse,
-  toWeakETag,
-  type WebApiSetup,
-} from '@event-driven-io/emmett-honojs';
+  commandAccepted,
+  etagHeader,
+  ifMatchHeader,
+  problem,
+  type SliceApi,
+} from '../../../common/api';
 import { handle{SliceName}, type {SliceName}Command } from './{SliceName}Command';
 
-export const api = (): WebApiSetup => (router) => {
-  /**
-   * @openapi
-   * /api/{slicename}/{id}:
-   *   post:
-   *     tags: [{Context}]
-   *     summary: {slice title from slice.json}
-   *     description: {slice.json description — plus any comments that explain the endpoint}
-   *     parameters:
-   *       - in: path
-   *         name: id
-   *         required: true
-   *         schema:
-   *           type: string
-   *         description: Stream id this command is applied to
-   *       - in: header
-   *         name: If-Match
-   *         required: false
-   *         schema:
-   *           type: string
-   *         description: The ETag of the last read (W/"<version>"); the command fails with 412 if the stream changed since
-   *     requestBody:
-   *       required: true
-   *       content:
-   *         application/json:
-   *           schema:
-   *             type: object
-   *             required: [{command fields without optional: true}]
-   *             properties:
-   *               {fieldName}:
-   *                 type: string
-   *                 example: {the field's own example from slice.json, if it has one}
-   *     responses:
-   *       '201':
-   *         description: Accepted — {EmittedEventName} appended
-   *         headers:
-   *           ETag:
-   *             schema:
-   *               type: string
-   *         content:
-   *           application/json:
-   *             schema:
-   *               type: object
-   *               properties:
-   *                 ok:
-   *                   type: boolean
-   *                 next_expected_stream_version:
-   *                   type: string
-   *                 last_event_global_position:
-   *                   type: string
-   *       '409':
-   *         description: {the EmmettError message — one line per rule that rejects the command}
-   *       '412':
-   *         description: The stream changed since the If-Match version
-   *       '500':
-   *         description: Server error
-   */
-  router.post('/api/{slicename}/:id', async (context) => {
-    const id = assertNotEmptyString(context.req.param('id'));
-    const body = await context.req.json<{ /* command fields read from the body */ }>();
+const route = createRoute({
+  method: 'post',
+  path: '/api/{slicename}/{id}',
+  tags: ['{Context}'],
+  summary: '{slice title from slice.json}',
+  description: '{slice.json description — plus any comments that explain the endpoint}',
+  request: {
+    params: z.object({
+      id: z.string().min(1).openapi({ description: 'Stream id this command is applied to' }),
+    }),
+    headers: ifMatchHeader,
+    body: {
+      required: true,
+      content: {
+        'application/json': {
+          schema: z.object({
+            // ... command fields read from the body, per Step 5a
+            {fieldName}: z.string().min(1).openapi({ example: '{the field\'s own example from slice.json, if it has one}' }),
+          }),
+        },
+      },
+    },
+  },
+  responses: {
+    201: {
+      description: 'Accepted — {EmittedEventName} appended',
+      headers: etagHeader,
+      content: { 'application/json': { schema: commandAccepted } },
+    },
+    400: problem('The request does not match the schema'),
+    409: problem('{the EmmettError messages — every rule that rejects the command, separated by " / "}'),
+    412: problem('The stream changed since the If-Match version'),
+    500: problem('Server error'),
+  },
+});
+
+export const api = (): SliceApi => (router) => {
+  router.openapi(route, async (context) => {
+    const { id } = context.req.valid('param');
+    const body = context.req.valid('json');
     const correlationId = context.req.header('correlation_id') ?? id;
 
     const command: {SliceName}Command = {
@@ -339,54 +327,80 @@ export const api = (): WebApiSetup => (router) => {
       expectedStreamVersion,
     );
 
-    return HttpResponse({
-      context,
-      statusCode: 201,
-      eTag: toWeakETag(nextExpectedStreamVersion),
-      body: {
+    setETag(context, toWeakETag(nextExpectedStreamVersion));
+    return context.json(
+      {
         ok: true,
         next_expected_stream_version: nextExpectedStreamVersion.toString(),
         last_event_global_position: lastEventGlobalPosition.toString(),
       },
-    });
+      201,
+    );
   });
 };
 ```
+
+A command that takes nothing from the body has no `body` in its `request`, and the handler does not read one. When the
+response carries more than `commandAccepted` (for example an id the server generated), extend the schema:
+`commandAccepted.extend({ {idField}: z.string() })`.
+
+Answer with `context.json(body, status)`, not Emmett's `HttpResponse`: `context.json` is typed, so TypeScript rejects a
+response that does not match the documented one.
 
 Return values must be JSON-safe: convert every `bigint` (stream versions, global positions) to a string.
 
 ---
 
-### Step 5a — OpenAPI annotation (required)
+### Step 5a — Route definition (required)
 
-`scripts/openapi.ts` builds the published OpenAPI document by scanning `./src/slices/**/routes.ts` for `@openapi` JSDoc blocks (Workers cannot read source files at runtime, so it runs before `dev`, `build` and `deploy`). A handler without one is **invisible** in Swagger UI (`/api-docs`) and in `/swagger.json` — the endpoint works, but nobody can find it. `scripts/openapi.ts` is shared infra and outside a slice's commit scope, so the block in this slice's own `routes.ts` is the only place the endpoint can be documented. The `openapi-annotation` commit check rejects a `routes.ts` whose handlers have no matching block.
+The app generates its OpenAPI document from the routes that are registered with `router.openapi(route, handler)`. That document is served as JSON at `/swagger.json`, and Swagger UI at `/api-docs` displays it.
 
-Everything in the block comes from slice.json — same rule as the code: no invented fields, no guessed types.
+Never register a handler with plain `router.post(...)`. The endpoint would still answer requests, but:
 
-| slice.json field `type` | OpenAPI schema |
+- it would be missing from the OpenAPI document at `/swagger.json` and from Swagger UI at `/api-docs`, so nobody reading the API documentation could find it
+- its requests would not be validated, because the Zod schemas only run for routes registered with `router.openapi`
+
+The `openapi-route` commit check therefore rejects a `routes.ts` that contains a plain `router.post(...)`.
+
+Import the parts that every command route shares from `src/common/api.ts`:
+
+- `ifMatchHeader` — request schema for the optional `If-Match` header
+- `commandAccepted` — body schema of the `201` response
+- `etagHeader` — schema for the `ETag` header of the `201` response
+- `problem(description)` — an error response with a problem details body
+
+Do not edit `src/common/api.ts` while building a slice: it is shared by all slices, and the commit check rejects a slice commit that changes it.
+
+Everything in the route comes from slice.json — same rule as the code: no invented fields, no guessed types.
+
+| slice.json field `type` | Zod schema |
 |---|---|
-| `String` | `type: string` |
-| `UUID` | `type: string`, `format: uuid` |
-| `Int` | `type: integer`, `format: int32` |
-| `Long` | `type: integer`, `format: int64` |
-| `Double` | `type: number`, `format: double` |
-| `Decimal` | `type: number` |
-| `Boolean` | `type: boolean` |
-| `Date` | `type: string`, `format: date` |
-| `DateTime` | `type: string`, `format: date-time` |
-| `Custom` | `type: object` |
+| `String` | `z.string().min(1)` when required, `z.string()` when optional |
+| `UUID` | `z.uuid()` |
+| `Int` | `z.int().openapi({ format: 'int32' })` |
+| `Long` | `z.int().openapi({ format: 'int64' })` |
+| `Double` | `z.number().openapi({ format: 'double' })` |
+| `Decimal` | `z.number()` |
+| `Boolean` | `z.boolean()` |
+| `Date` | `z.iso.date()` |
+| `DateTime` | `z.iso.datetime({ offset: true })` |
+| `Custom` | `z.object({ ... })` of its fields, or `z.record(z.string(), z.unknown())` when slice.json does not list them |
+| any type with `cardinality: "List"` | `z.array(<the type's schema>)` |
 
 Mapping rules:
 
-- **path key** — the Hono path with `:param` rewritten as `{param}` (`/api/foo/:id` → `/api/foo/{id}`). If the two disagree, Swagger publishes a path that does not exist.
-- **tags** — `[{Context}]`, the slice's context, so every slice of one context groups under one heading.
+- **path** — parameters are written `{param}` (`/api/foo/{id}`), never `:param`.
+- **tags** — `['{Context}']`, the slice's context, so every slice of one context groups under one heading.
 - **summary** — the slice title. **description** — slice.json `description`, plus any `comments[]` that explain what the endpoint does.
-- **requestBody properties** — exactly `commands[].fields`, minus the ones taken from the URL path or a header. Types from the table above.
-- **required** — every command field not marked `optional: true`.
-- **example** — only from the field's own `example` in slice.json. A field with no example gets no `example:` line; do not invent one.
-- **responses** — `'201'` with the body the handler actually returns; one `'409'` line per rule that throws `EmmettError` (i.e. per failing specification); `'412'` for the `If-Match` check; `'500'`.
+- **body fields** — exactly `commands[].fields`, minus the ones taken from the URL path or a header, or generated by the server. Schemas from the table above.
+- **optional** — append `.optional()` to every command field marked `optional: true`; leave it off all others.
+- **UUID** — `z.uuid()` rejects anything that is not a real UUID. When slice.json's own examples for the field are not UUIDs (`p-2b91`), use the `String` schema instead and note it in a code comment.
+- **no invented constraints** — no maximum lengths, ranges, URL or e-mail formats unless slice.json states them. `min(1)` on a required `String` only rejects an empty value; drop it when the slice allows one.
+- **Date / DateTime** — the body carries an ISO string and the command a `Date`: convert it in the handler with `new Date(body.{fieldName})`. Do not use `z.coerce.date()` (it accepts `null` and numbers) or a transform.
+- **example** — `.openapi({ example: ... })`, only from the field's own `example` in slice.json, as the field's own type. A field with no example gets none; do not invent one.
+- **responses** — `201` with the body the handler actually returns; `400` for a request that does not match the schemas; `409` naming every rule that throws `EmmettError` (i.e. per failing specification), omitted when there is none; `412` for the `If-Match` check; `500`.
 
-A placeholder left unreplaced ships straight into the published spec, and `npm run build:ts` will not catch it — run `npm run openapi` and check `/api-docs` (or `src/common/openapi.json`) before marking the slice `Done`.
+`npm run build:ts` rejects a handler that does not match its route, but not a placeholder left in a text. Run `npm run openapi` and check the slice's entry in `openapi.json` before marking the slice `Done`.
 
 ---
 
@@ -398,7 +412,7 @@ entry, nothing else in the file changes:
 ```typescript
 import { api as {SliceName}Api } from '../slices/{context}/{SliceName}/routes';
 
-export const sliceApis: WebApiSetup[] = [
+export const sliceApis: SliceApi[] = [
   // ... existing slices ...
   {SliceName}Api(),
 ];
@@ -423,7 +437,7 @@ export const sliceApis: WebApiSetup[] = [
 the endpoint's contract as the `## UI Contract` section of the slice's feedback-lane markdown node, which the slice export then carries in `slice.json` `notes[]`. Do not restate the format here — the skill owns it
 (a build kit may override it).
 
-**Source for this stack:** derive the contract from the handler's `@openapi` block, using `references/ui-contract-from-openapi.md`.
+**Source for this stack:** take the operation from the generated OpenAPI document, using `references/ui-contract-from-openapi.md`.
 
 ## Files to create
 
@@ -454,5 +468,5 @@ Before marking this slice as `Done`, verify the implementation against slice.jso
 - [ ] No field names were assumed or guessed — if a field is not in slice.json, it is not in the code
 - [ ] If `storylines[]` is present, a storyline-derived test was added for every COMMAND beat matching this slice's command
 - [ ] The route is registered in `src/common/slices.ts`
-- [ ] `routes.ts` carries an `@openapi` JSDoc block above every handler, and its path key matches the registered route with `:param` written as `{param}`
-- [ ] The documented request body is exactly `commands[].fields`, and every rule that throws `EmmettError` has a `'409'` line — no undocumented fields, no invented ones
+- [ ] Every handler in `routes.ts` is registered with `router.openapi(createRoute({ ... }), handler)` and reads its input with `context.req.valid(...)`
+- [ ] The body schema is exactly `commands[].fields` (minus path, header and server-generated fields), with `.optional()` only where slice.json says so, and the `409` description names every rule that throws `EmmettError`

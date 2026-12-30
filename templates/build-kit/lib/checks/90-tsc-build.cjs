@@ -3,8 +3,8 @@
 // The project must still typecheck after the slice change. Uses the project's
 // own `typescript` devDependency via `npx tsc --noEmit` — no new dependency,
 // but it does mean this check needs node_modules already installed (same
-// prerequisite `npm run build:ts` already has). worker-configuration.d.ts and
-// src/common/openapi.json are generated on install (`npm run generate`).
+// prerequisite `npm run build:ts` already has). worker-configuration.d.ts
+// is generated on install (`npm run generate`).
 
 const { execSync } = require('child_process');
 

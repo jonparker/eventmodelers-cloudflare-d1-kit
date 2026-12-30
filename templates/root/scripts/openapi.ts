@@ -1,23 +1,17 @@
 import { writeFileSync } from 'node:fs';
-import swaggerJsdoc from 'swagger-jsdoc';
+import { unstable_startWorker } from 'wrangler';
 
-// Workers cannot read source files at runtime, so the OpenAPI document is built
-// ahead of time from the @openapi JSDoc blocks in every slice's routes.ts and
-// bundled into the Worker (served at /swagger.json and /api-docs).
-const document = swaggerJsdoc({
-  definition: {
-    openapi: '3.0.0',
-    info: { title: 'API', version: '1.0.0' },
-    // Relative, so Swagger UI's "Try it out" calls whichever host served /swagger.json:
-    // localhost under `pnpm dev`, the workers.dev URL or custom domain once deployed.
-    servers: [{ url: '/', description: 'This server' }],
-    components: {
-      securitySchemes: {
-        bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
-      },
-    },
-  },
-  apis: ['./src/slices/**/routes.ts'],
+// The Worker builds its OpenAPI document at runtime from the slices' routes.
+// This starts it locally, saves the document as openapi.json and stops it.
+const worker = await unstable_startWorker({
+  config: 'wrangler.jsonc',
+  dev: { server: { port: 0 }, inspector: false, persist: false, watch: false },
 });
 
-writeFileSync('src/common/openapi.json', `${JSON.stringify(document, null, 2)}\n`);
+try {
+  const response = await worker.fetch('http://localhost/swagger.json');
+  if (!response.ok) throw new Error(`GET /swagger.json: ${response.status} ${await response.text()}`);
+  writeFileSync('openapi.json', `${JSON.stringify(await response.json(), null, 2)}\n`);
+} finally {
+  await worker.dispose();
+}

@@ -259,68 +259,61 @@ Skip a beat pair when a COMMAND beat sits in between (that half belongs to build
 
 File: `src/slices/{context}/{SliceName}/routes.ts`
 
-> **Pattern reference**: the template below is the full pattern — the query and the mandatory `@openapi` annotation (Step 6a). If the project already has slices under `src/slices/`, open one of their `routes.ts` files first and match it.
+> **Pattern reference**: the template below is the full pattern — the route definition (Step 6a) and the query. If the project already has slices under `src/slices/`, open one of their `routes.ts` files first and match it.
 
 ```typescript
 import { NotFoundError } from '@event-driven-io/emmett';
-import { OK, type WebApiSetup } from '@event-driven-io/emmett-honojs';
+import { createRoute, z } from '@hono/zod-openapi';
+import { problem, type SliceApi } from '../../../common/api';
 import { pongoDb } from '../../../common/pongo';
 import { {sliceName}Collection, type {SliceName}ReadModel } from './{SliceName}Projection';
 
-export const api = (): WebApiSetup => (router) => {
+const readModel = z
+  .object({
+    _id: z.string(),
+    // ... every field of {SliceName}ReadModel, per Step 6a
+    {fieldName}: z.string().openapi({ example: '{the field\'s own example from slice.json, if it has one}' }),
+  })
+  .openapi('{SliceName}ReadModel');
+
+const route = createRoute({
+  method: 'get',
+  path: '/api/query/{slicename}-collection',
+  tags: ['{Context}'],
+  summary: '{slice title from slice.json}',
+  description: '{slice.json description — what this read model answers}',
+  request: {
+    query: z.object({
+      _id: z.string().optional().openapi({
+        description: 'When set, returns the single document with this id instead of the full collection',
+      }),
+    }),
+  },
+  responses: {
+    200: {
+      description: 'The {SliceName} read model',
+      content: { 'application/json': { schema: z.union([readModel, z.array(readModel)]) } },
+    },
+    400: problem('The request does not match the schema'),
+    404: problem('No document with this _id'),
+    500: problem('Server error'),
+  },
+});
+
+export const api = (): SliceApi => (router) => {
   const collection = pongoDb.collection<{SliceName}ReadModel>({sliceName}Collection.tableName);
 
-  /**
-   * @openapi
-   * /api/query/{slicename}-collection:
-   *   get:
-   *     tags: [{Context}]
-   *     summary: {slice title from slice.json}
-   *     description: {slice.json description — what this read model answers}
-   *     parameters:
-   *       - in: query
-   *         name: _id
-   *         required: false
-   *         schema:
-   *           type: string
-   *         description: When set, returns the single document with this id instead of the full collection
-   *     responses:
-   *       '200':
-   *         description: The {SliceName} read model
-   *         content:
-   *           application/json:
-   *             schema:
-   *               oneOf:
-   *                 - $ref: '#/components/schemas/{SliceName}ReadModel'
-   *                 - type: array
-   *                   items:
-   *                     $ref: '#/components/schemas/{SliceName}ReadModel'
-   *       '404':
-   *         description: No document with this _id
-   *       '500':
-   *         description: Server error
-   * components:
-   *   schemas:
-   *     {SliceName}ReadModel:
-   *       type: object
-   *       properties:
-   *         _id:
-   *           type: string
-   *         {fieldName}:
-   *           type: string
-   *           example: {the field's own example from slice.json, if it has one}
-   */
-  router.get('/api/query/{slicename}-collection', async (context) => {
-    const id = context.req.query('_id');
+  router.openapi(route, async (context) => {
+    const { _id: id } = context.req.valid('query');
 
     if (id) {
       const document = await collection.findOne({ _id: id });
       if (document === null) throw new NotFoundError({ id, type: '{SliceName}' });
-      return OK({ context, body: toResponse(document) });
+      return context.json(toResponse(document), 200);
     }
 
     const documents = await collection.find({});
-    return OK({ context, body: documents.map(toResponse) });
+    return context.json(documents.map(toResponse), 200);
   });
 };
 
@@ -329,42 +322,56 @@ const toResponse = ({ _version, ...document }: {SliceName}ReadModel & { _version
 ```
 
 Query by other fields with a Pongo filter, e.g. `collection.find({ customerId })` (declare an index for it, Step 3).
-Read `/api/query/...?{field}=...` parameters with `context.req.query('{field}')` and document each in the `@openapi`
-block.
+Declare each `/api/query/...?{field}=...` parameter in the route's `query` schema and read it with
+`context.req.valid('query')`. Query values arrive as strings, so a non-string parameter needs a conversion, e.g.
+`z.coerce.number()`; for a boolean use `z.stringbool()` (`z.coerce.boolean()` turns `"false"` into `true`).
+
+Answer with `context.json(body, status)`, not Emmett's `OK`: `context.json` is typed, so TypeScript rejects a read model
+that does not match the documented one.
 
 ---
 
-### Step 6a — OpenAPI annotation (required)
+### Step 6a — Route definition (required)
 
-`scripts/openapi.ts` builds the published OpenAPI document by scanning `./src/slices/**/routes.ts` for `@openapi` JSDoc blocks (Workers cannot read source files at runtime, so it runs before `dev`, `build` and `deploy`). A handler without one is **invisible** in Swagger UI (`/api-docs`) and in `/swagger.json` — the endpoint works, but nobody can find it. `scripts/openapi.ts` is shared infra and outside a slice's commit scope, so the block in this slice's own `routes.ts` is the only place the endpoint can be documented. The `openapi-annotation` commit check rejects a `routes.ts` whose handlers have no matching block.
+The app generates its OpenAPI document from the routes that are registered with `router.openapi(route, handler)`. That document is served as JSON at `/swagger.json`, and Swagger UI at `/api-docs` displays it.
 
-Everything in the block comes from slice.json — same rule as the code: no invented fields, no guessed types.
+Never register a handler with plain `router.get(...)`. The endpoint would still answer requests, but:
 
-| slice.json field `type` | OpenAPI schema |
+- it would be missing from the OpenAPI document at `/swagger.json` and from Swagger UI at `/api-docs`, so nobody reading the API documentation could find it
+- its requests would not be validated, because the Zod schemas only run for routes registered with `router.openapi`
+
+The `openapi-route` commit check therefore rejects a `routes.ts` that contains a plain `router.get(...)`.
+
+Import `problem(description)`, which declares an error response with a problem details body, from `src/common/api.ts`. Do not edit that file while building a slice: it is shared by all slices, and the commit check rejects a slice commit that changes it.
+
+Everything in the route comes from slice.json — same rule as the code: no invented fields, no guessed types. Response schemas document and type the answer; they are not run against it.
+
+| slice.json field `type` | Zod schema |
 |---|---|
-| `String` | `type: string` |
-| `UUID` | `type: string`, `format: uuid` |
-| `Int` | `type: integer`, `format: int32` |
-| `Long` | `type: integer`, `format: int64` |
-| `Double` | `type: number`, `format: double` |
-| `Decimal` | `type: number` |
-| `Boolean` | `type: boolean` |
-| `Date` | `type: string`, `format: date` |
-| `DateTime` | `type: string`, `format: date-time` |
-| `Custom` | `type: object` |
+| `String` | `z.string()` |
+| `UUID` | `z.uuid()` |
+| `Int` | `z.int().openapi({ format: 'int32' })` |
+| `Long` | `z.int().openapi({ format: 'int64' })` |
+| `Double` | `z.number().openapi({ format: 'double' })` |
+| `Decimal` | `z.number()` |
+| `Boolean` | `z.boolean()` |
+| `Date`, `DateTime` | `z.iso.datetime()` (a `Date` in the document is returned as a full ISO date-time) |
+| `Custom` | `z.object({ ... })` of its fields, or `z.record(z.string(), z.unknown())` when slice.json does not list them |
+| any type with `cardinality: "List"` | `z.array(<the type's schema>)` |
 
 Mapping rules:
 
-- **path key** — the Hono path exactly as registered (a query read model has no path params; if you do add one, rewrite `:param` as `{param}`).
-- **tags** — `[{Context}]`, the slice's context, so every slice of one context groups under one heading.
+- **path** — exactly the path to serve (a query read model has no path params; if you do add one, write it as `{param}`, never `:param`).
+- **tags** — `['{Context}']`, the slice's context, so every slice of one context groups under one heading.
 - **summary** — the slice title. **description** — slice.json `description`, plus any `comments[]` that explain what the read model answers.
-- **schema properties** — exactly the read model fields from slice.json, the same set as the `{SliceName}ReadModel` type (its `_id` included, since the route returns it).
-- **required** — omit it unless slice.json marks fields as mandatory; a projection row can legitimately be sparse.
-- **example** — only from the field's own `example` in slice.json. A field with no example gets no `example:` line; do not invent one.
-- **`components.schemas`** — declaring the read model once and `$ref`-ing it keeps the single-row and collection responses in sync. `scripts/openapi.ts` (swagger-jsdoc) merges the `components` block from every scanned file, so name the schema `{SliceName}ReadModel` to avoid colliding with another slice's.
-- **responses** — `'200'` with the shape above, `'404'` when a single document is requested and missing, `'500'`.
+- **read model fields** — exactly the read model fields from slice.json, the same set as the `{SliceName}ReadModel` type (its `_id` included, since the route returns it).
+- **optional** — append `.optional()` exactly where the `{SliceName}ReadModel` type has `?`. TypeScript rejects a field documented as always present that the type says can be missing.
+- **UUID** — when slice.json's own examples for the field are not UUIDs (`p-2b91`), use the `String` schema instead.
+- **example** — `.openapi({ example: ... })`, only from the field's own `example` in slice.json, as the field's own type. A field with no example gets none; do not invent one.
+- **schema name** — `.openapi('{SliceName}ReadModel')` publishes the schema once under `components.schemas` and keeps the single and collection responses in sync. Use exactly that name, so it does not collide with another slice's.
+- **responses** — `200` with the shape above, `400` for a request that does not match the schemas, `404` when a single document is requested and missing, `500`.
 
-A placeholder left unreplaced ships straight into the published spec, and `npm run build:ts` will not catch it — run `npm run openapi` and check `/api-docs` (or `src/common/openapi.json`) before marking the slice `Done`.
+`npm run build:ts` rejects a handler that does not match its route, but not a placeholder left in a text, nor a read model field missing from the schema. Run `npm run openapi` and check the slice's entry in `openapi.json` before marking the slice `Done`.
 
 ---
 
@@ -375,7 +382,7 @@ Add the slice to `src/common/slices.ts` — one import and one entry, nothing el
 ```typescript
 import { api as {SliceName}Api } from '../slices/{context}/{SliceName}/routes';
 
-export const sliceApis: WebApiSetup[] = [
+export const sliceApis: SliceApi[] = [
   // ... existing slices ...
   {SliceName}Api(),
 ];
@@ -389,7 +396,7 @@ export const sliceApis: WebApiSetup[] = [
 the endpoint's contract as the `## UI Contract` section of the slice's feedback-lane markdown node, which the slice export then carries in `slice.json` `notes[]`. Do not restate the format here — the skill owns it
 (a build kit may override it).
 
-**Source for this stack:** derive the contract from the handler's `@openapi` block, using `../build-state-change/references/ui-contract-from-openapi.md`.
+**Source for this stack:** take the operation from the generated OpenAPI document, using `../build-state-change/references/ui-contract-from-openapi.md`.
 
 ## Files to create / modify
 
@@ -417,5 +424,5 @@ src/common/
 - [ ] No `bigint` reaches the response (`_version` is stripped)
 - [ ] No field names were assumed or guessed — if a field is not in slice.json, it is not in the code
 - [ ] If `storylines[]` is present, a storyline-derived test was added for every isolable read-model-chain transition (adjacent READMODEL beats with only EVENT beats between them)
-- [ ] `routes.ts` carries an `@openapi` JSDoc block above every handler, and its path key matches the registered route
-- [ ] The documented response schema lists exactly the read model fields from slice.json — the same set as the `{SliceName}ReadModel` type
+- [ ] Every handler in `routes.ts` is registered with `router.openapi(createRoute({ ... }), handler)` and reads its input with `context.req.valid(...)`
+- [ ] The `readModel` schema lists exactly the read model fields from slice.json — the same set as the `{SliceName}ReadModel` type

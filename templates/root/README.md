@@ -33,8 +33,7 @@ No Docker and no Cloudflare account are needed to run locally.
 
    `pnpm-workspace.yaml` sets `minimumReleaseAge: 4320`, so pnpm only installs package versions published at
    least 3 days ago. A compromised release that is caught and removed in its first days never reaches this project.
-   Installing also generates the Worker types (`worker-configuration.d.ts`) and the OpenAPI document
-   (`src/common/openapi.json`).
+   Installing also generates the Worker types (`worker-configuration.d.ts`).
 
 3. Start the Worker:
 
@@ -75,7 +74,8 @@ fires the Cron Trigger by hand.
 |---|---|
 | `pnpm dev` | Start the Worker locally on a local D1 database |
 | `pnpm test` | Run the tests (`src/**/*.test.ts`) with Vitest inside the Workers runtime |
-| `pnpm build:ts` | Regenerate the Worker types and the OpenAPI document, then type-check |
+| `pnpm build:ts` | Regenerate the Worker types, then type-check |
+| `pnpm openapi` | Write the OpenAPI document to `openapi.json` |
 | `pnpm build` | `build:ts`, then bundle the Worker with a Wrangler dry run (no deploy) |
 | `pnpm deploy` | Deploy to Cloudflare and migrate the production schema |
 | `pnpm run:checks` | Run the slice commit-scope checks against the uncommitted changes |
@@ -84,14 +84,19 @@ fires the Cron Trigger by hand.
 
 | File | Role |
 |---|---|
-| `src/index.ts` | Worker entry point: Hono app (CORS, system routes, slice routes) and the Cron Trigger handler |
+| `src/index.ts` | Worker entry point: Hono app (CORS, system routes, slice routes, `/swagger.json`) and the Cron Trigger handler |
+| `src/common/api.ts` | Request validation, error mapping and the schemas every slice's routes share |
 | `src/common/eventStore.ts` | Emmett event store on D1; slices register their read model projections here |
 | `src/common/pongo.ts` | Pongo client that slices use to query their read models |
 | `src/common/slices.ts` | Every slice's routes and processors, registered by the build agent |
 | `src/common/processors.ts` | Runs every automation processor until it has caught up |
-| `src/common/systemApi.ts` | `POST /_system/migrations`, `POST /_system/processors`, `/swagger.json`, `/api-docs` |
-| `scripts/openapi.ts` | Builds the OpenAPI document from the `@openapi` blocks in `src/slices/**/routes.ts` |
+| `src/common/systemApi.ts` | `POST /_system/migrations`, `POST /_system/processors`, `/api-docs` |
+| `scripts/openapi.ts` | Starts the Worker locally and saves its `/swagger.json` as `openapi.json` |
 | `scripts/deploy.ts` | Deploys, rotates `MIGRATION_TOKEN` and migrates the schema |
+
+Each route is declared once with [Zod OpenAPI](https://hono.dev/examples/zod-openapi): its schemas validate the request,
+type the handler and generate the OpenAPI document. A request that does not match them is answered with
+`400 Bad Request` problem details naming every invalid field.
 
 The event store owns the whole schema: its event tables, its migration ledger and every read model collection. There
 are no SQL migration files. Inline projections update the read models in the same D1 transaction that appends the

@@ -2,7 +2,6 @@ import { NoContent, type WebApiSetup } from '@event-driven-io/emmett-honojs';
 import { env } from 'cloudflare:workers';
 import type { Context } from 'hono';
 import { eventStore } from './eventStore';
-import openApiDocument from './openapi.json';
 import { runProcessors } from './processors';
 
 // Set with `wrangler secret put MIGRATION_TOKEN` (deployed) or in .dev.vars (local).
@@ -30,10 +29,7 @@ export const systemApi = (): WebApiSetup => (router) => {
     return NoContent({ context });
   });
 
-  // OpenAPI document built from the @openapi blocks in src/slices/**/routes.ts
-  // by scripts/openapi.ts.
-  router.get('/swagger.json', (context) => context.json(openApiDocument));
-
+  // Swagger UI for the OpenAPI document, which src/index.ts serves at /swagger.json.
   router.get('/api-docs', (context) =>
     context.html(`<!doctype html>
 <html>
