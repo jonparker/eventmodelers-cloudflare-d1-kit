@@ -1,7 +1,7 @@
 import { configureApplication } from '@event-driven-io/emmett-honojs';
 import { env } from 'cloudflare:workers';
-import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { createApp, mapError } from './common/api';
 import { eventStore } from './common/eventStore';
 import { runProcessors } from './common/processors';
 import { sliceApis } from './common/slices';
@@ -13,7 +13,7 @@ const corsOrigins = (
   .split(',')
   .map((origin) => origin.trim());
 
-const app = new Hono();
+const app = createApp();
 
 // Outside production, create or update the schema on the first request, so a
 // fresh local D1 database works without calling POST /_system/migrations first.
@@ -41,7 +41,20 @@ app.use(
 );
 
 configureApplication(app, {
-  apis: [systemApi(), ...sliceApis],
+  apis: [systemApi()],
+  mapError,
+});
+
+// Slices register on the app itself, not through `apis` above: Emmett mounts those
+// on a plain Hono router, which would leave them out of the OpenAPI document.
+for (const api of sliceApis) api(app);
+
+// Built from the slices' routes on request. The relative server URL makes Swagger UI
+// call whichever host served the document.
+app.doc('/swagger.json', {
+  openapi: '3.0.0',
+  info: { title: 'API', version: '1.0.0' },
+  servers: [{ url: '/', description: 'This server' }],
 });
 
 export default {

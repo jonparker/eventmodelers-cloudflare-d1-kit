@@ -35,8 +35,8 @@ the global structure.
 
 Only check src/slices/{slice}/*.ts, do not check subfolders unless explicitely tasked to.
 If not tasked explicitely to change routes, ignore routes*.ts — except the `routes.ts` of the slice you are
-building: the build skill owns that file, and its `@openapi` block has to stay in step with the slice's
-fields (the `openapi-annotation` check blocks the commit otherwise).
+building: the build skill owns that file, and its `createRoute` schemas have to stay in step with the
+slice's fields.
 
 Ignore case for files and slices in prompts. "CartItems" slice is the same as "cartitems"
 
@@ -86,9 +86,9 @@ It loads every check under `.build-kit/lib/checks/` and rejects the commit if an
   `.build-kit/.slices/{context}/{slice}/slice.json`
 - **spec-coverage** — heuristic: the test file needs at least as many `it(...)` blocks as slice.json
   has `specifications[]` entries
-- **openapi-annotation** — every handler in a slice's `routes.ts` needs an `@openapi` JSDoc block
-  above it, keyed on the registered path (`:param` written as `{param}`); without it the endpoint
-  never reaches `/api-docs` or `/swagger.json` (`scripts/openapi.ts` builds both from these blocks)
+- **openapi-route** — every handler in a slice's `routes.ts` is registered with
+  `router.openapi(createRoute({ ... }), handler)` and reads its body with `context.req.valid('json')`;
+  otherwise the request is not validated and the endpoint never reaches `/api-docs` or `/swagger.json`
 - **tsc-build** — `npx tsc --noEmit` must still pass
 
 If a commit is rejected, split it — commit the out-of-scope file separately from the slice work, or add

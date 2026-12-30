@@ -71,7 +71,7 @@ It is recorded as an event and posted as a comment on the slice you are building
 ## Quality Requirements
 
 - ALL commits must pass your project's quality checks (typecheck, lint, test)
-- run `npm run build:ts` (regenerates the Worker types and the OpenAPI document, then type-checks)
+- run `npm run build:ts` (regenerates the Worker types, then type-checks)
 - run the slice tests: `npx vitest run src/slices/<context>/<SliceName>`
 - Do NOT commit broken code
 - Keep changes focused and minimal
