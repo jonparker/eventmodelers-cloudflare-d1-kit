@@ -38,7 +38,7 @@ only works with the fixture slices, so it cannot be pointed at a real applicatio
 |---|---|
 | Deploy script, migration endpoint, no schema changes from requests in production | The schema and its migrations |
 | Tokens on `/_system/*`, CORS, OpenAPI document | |
-| `409`, `412` and `404` responses, ETag and `If-Match` | Appends being atomic, version checks in SQL |
+| `409`, `412` and `404` responses, database errors as `500` or `503` without SQL, ETag and `If-Match` | Appends being atomic, version checks in SQL |
 | One event store and one Pongo client shared by concurrent requests | Transactions and locking in D1 |
 | Projections registered inline, so a write is readable at once | How projections are applied |
 | Processors draining from cron and on demand, overlapping runs, failure, retry and catching up | How checkpoints are stored |

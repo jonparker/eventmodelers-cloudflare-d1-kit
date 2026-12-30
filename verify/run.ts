@@ -163,13 +163,20 @@ const verifyLocally = async (project: string) => {
   const token = randomBytes(16).toString('hex');
   writeFileSync(devVars, `MIGRATION_TOKEN=${token}\nENVIRONMENT=production\n`);
   await withDevServer(project, ['exec', 'wrangler', 'dev', '--test-scheduled'], async (url) => {
-    const before = await placeOrder(url);
-    const problem = await before.text();
-    if (before.ok || !problem.includes('no such table'))
-      throw new Error(`A request before the migration answered ${before.status}: ${problem}`);
-    // A warning, not a failure: the skills promise 500, but nothing in the template maps database errors to it.
-    if (before.status !== 500)
-      console.warn(`WARNING: a database error reaches the caller as ${before.status}, not 500: ${problem}`);
+    for (const [what, response] of [
+      ['write', await placeOrder(url)],
+      ['read', await fetch(`${url}/api/query/ordersummary-collection`)],
+    ] as const) {
+      const problem = await response.text();
+      if (response.status !== 500 || /D1_|SQLITE|no such table/i.test(problem))
+        throw new Error(
+          `A ${what} before the migration answered ${response.status}, expected 500 without SQL details: ${problem}`,
+        );
+    }
+    // Also proves that the 500s came from the missing schema and not from something else.
+    await waitFor('the hidden database error in the Worker log', 10, async () =>
+      readFileSync(join(project, 'wrangler-dev.log'), 'utf8').includes('no such table'),
+    );
     const migration = await fetch(`${url}/_system/migrations`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}` },
